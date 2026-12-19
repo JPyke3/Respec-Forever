@@ -4,7 +4,9 @@
 
 ### Install the WoW compatibility runtime
 
-Install Proton from the Armada Store to use the default build.
+Open **Decky → Armada Store → Compatibility Tools → Armada Proton** and choose **Install**. If the launcher shows **Install Armada Proton**, choose **Check again** after installation. Respec detects the executable in Steam’s compatibility tools folder and resumes setup.
+
+If another compatible Proton is available, **Continue with existing Proton** skips the recommendation for this launch. To keep using a different build, choose it under **Settings → Proton version**. Respec respects a saved selection or a `DSF_PROTON` override.
 
 To use the patched WoW compatibility build, switch to Desktop Mode and open Steam. In the Steam library, enable the **Tools** filter. Install **Steam Linux Runtime 4 (ARM64)** and **Proton Experimental (ARM64)** in Steam's default library.
 

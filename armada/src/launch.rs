@@ -202,6 +202,10 @@ pub struct Runtime {
     pub container: Option<PathBuf>,
 }
 
+const ARMADA_PROTON_DIRECTORY: &str = "compatibilitytools.d/armada-proton";
+pub(crate) const ARMADA_PROTON_STORE_ROUTE: &str =
+    "Decky → Armada Store → Compatibility Tools → Armada Proton";
+
 pub(crate) fn runtime_at(home: &Path, profile: &Path) -> Result<Runtime, String> {
     ProtonInstallations::discover(home)?.runtime(Settings::proton_directory(profile).as_deref())
 }
@@ -237,7 +241,7 @@ impl ProtonInstallations {
         let runner = common.join("SteamLinuxRuntime_4-arm64/run");
         let container = executable(&runner).then_some(runner);
         let custom_tools = steam.join("compatibilitytools.d");
-        let store_proton = custom_tools.join("armada-proton");
+        let store_proton = steam.join(ARMADA_PROTON_DIRECTORY);
         let mut directories = Vec::new();
         if executable(&store_proton.join("proton")) {
             directories.push(store_proton);
@@ -281,6 +285,14 @@ impl ProtonInstallations {
         self.override_dir.is_some()
     }
 
+    pub(crate) fn needs_armada_proton(&self, saved: Option<&Path>) -> bool {
+        !self.has_override()
+            && saved.is_none()
+            && !self
+                .directories
+                .contains(&self.steam.join(ARMADA_PROTON_DIRECTORY))
+    }
+
     pub(crate) fn directories(&self) -> &[PathBuf] {
         &self.directories
     }
@@ -309,7 +321,10 @@ impl ProtonInstallations {
             .first()
             .map(PathBuf::as_path)
             .ok_or_else(|| {
-                tr("No ARM64 Proton found. Install Armada’s ARM64 Proton through Steam.").to_owned()
+                tr_format(
+                    "No ARM64 Proton found. Install Armada Proton from {store}.",
+                    &[("store", &tr(ARMADA_PROTON_STORE_ROUTE))],
+                )
             })
     }
 

@@ -16,7 +16,7 @@ use iced::{
 };
 
 use crate::companion::controller::Face;
-use crate::launch::EnhancementSlot;
+use crate::launch::{ARMADA_PROTON_STORE_ROUTE, EnhancementSlot};
 use crate::loading::Screen;
 use crate::localization::{tr, tr_format};
 use crate::skin::{self, SERIF};
@@ -180,6 +180,12 @@ fn page(launcher: &Launcher, layout: Layout) -> Element<'_, Message> {
             ),
             AppUpdate::Failed(error) => ("Respec update failed", column![body_text(error, layout)]),
         },
+        Page::InstallProton { .. } => (
+            "Install Armada Proton",
+            column![
+                body_text(ARMADA_PROTON_STORE_ROUTE, layout).wrapping(text::Wrapping::WordOrGlyph)
+            ],
+        ),
         Page::Folder(detail) if launcher.region.is_none() => (
             "Choose a game region",
             column![body_text(detail, layout), body_text("Game region", layout)],

@@ -292,6 +292,14 @@ pub(super) fn entries(launcher: &Launcher) -> Vec<Entry<'_>> {
             AppUpdate::Checking(_) | AppUpdate::Failed(_) => &[Action::SkipAppUpdate],
             _ => &[],
         },
+        Page::InstallProton { fallback: true, .. } => &[
+            Action::CheckProton,
+            Action::ContinueWithProton,
+            Action::ExitLauncher,
+        ],
+        Page::InstallProton {
+            fallback: false, ..
+        } => &[Action::CheckProton, Action::ExitLauncher],
         Page::Working if !launcher.cancelled() => &[Action::CancelSetup],
         Page::Working | Page::Opening { .. } => &[],
         Page::Failed(_)
@@ -336,6 +344,8 @@ fn command(launcher: &Launcher, action: Action, enabled: bool) -> Entry<'static>
             Page::AppUpdate { state, .. } => state.skip_label(),
             _ => unreachable!(),
         },
+        Action::CheckProton => "Check again",
+        Action::ContinueWithProton => "Continue with existing Proton",
         Action::CancelSetup => "Cancel",
         Action::Retry => "Try again",
         Action::Play => "Play",

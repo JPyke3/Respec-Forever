@@ -160,6 +160,7 @@ fn prefers_armada_store_proton_with_or_without_the_arm64_runner() {
     make_executable(&cachyos.join("proton"));
 
     let discover = || ProtonInstallations::scan(home, &system, None).unwrap();
+    assert!(!discover().needs_armada_proton(None));
     let runtime = discover().runtime(None).unwrap();
     assert_eq!(runtime.proton, store.join("proton"));
     assert_eq!(runtime.container, None);
@@ -179,10 +180,26 @@ fn prefers_armada_store_proton_with_or_without_the_arm64_runner() {
     );
 
     fs::set_permissions(store.join("proton"), fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(discover().needs_armada_proton(None));
     assert_eq!(
         discover().runtime(None).unwrap().proton,
         cachyos.join("proton"),
     );
+    assert!(!discover().needs_armada_proton(Some(&cachyos)));
+}
+
+#[test]
+fn missing_proton_without_a_fallback_points_to_the_armada_store() {
+    let fixture = Fixture::new();
+    let home = fixture.path();
+    let system = home.join("system tools");
+    fs::create_dir_all(home.join(".steam/steam")).unwrap();
+    let installed = ProtonInstallations::scan(home, &system, None).unwrap();
+
+    assert!(installed.needs_armada_proton(None));
+    assert!(installed.directories().is_empty());
+    let error = installed.runtime(None).unwrap_err();
+    assert!(error.contains("Decky → Armada Store → Compatibility Tools → Armada Proton"));
 }
 
 #[test]
@@ -274,6 +291,7 @@ fn explicit_override_takes_precedence_even_when_a_saved_version_is_missing() {
     let discover = |value| ProtonInstallations::scan(home, &system, Some(value)).unwrap();
     let installed = discover(override_path);
     assert!(installed.has_override());
+    assert!(!installed.needs_armada_proton(None));
     assert_eq!(installed.directories(), std::slice::from_ref(&armada));
     assert_eq!(
         installed.runtime(Some(&saved)).unwrap().proton,
@@ -285,6 +303,8 @@ fn explicit_override_takes_precedence_even_when_a_saved_version_is_missing() {
             .unwrap_err()
             .contains("DSF_PROTON")
     );
+    assert!(!discover(OsStr::new("~/missing")).needs_armada_proton(None));
+    assert!(discover(OsStr::new("")).needs_armada_proton(None));
     assert_eq!(
         discover(OsStr::new(""))
             .runtime(Some(&armada))

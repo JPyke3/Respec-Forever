@@ -124,6 +124,8 @@ enum Action {
     Update,
     UpdateApp,
     SkipAppUpdate,
+    CheckProton,
+    ContinueWithProton,
     Retry,
     CancelSetup,
     Play,
@@ -205,6 +207,7 @@ enum Message {
 
 enum Page {
     AppUpdate { request: Request, state: AppUpdate },
+    InstallProton { request: Request, fallback: bool },
     Folder(String),
     Working,
     Opening { show_startup_hint: bool },
@@ -412,19 +415,22 @@ impl Launcher {
             launcher.ask_folder(reason);
             return (launcher, windows);
         }
-        if launcher.restart_notice.is_none()
-            && Request::checks_app_update(&options)
-            && let Some(image) = AppImage::running(&launcher.paths.assets)
-        {
-            match session::start_app_update_job(move || image.check()) {
-                Ok(result) => {
-                    launcher.show_app_update(request, AppUpdate::Checking(result));
-                    return (launcher, windows);
+        let setup = if Request::checks_app_update(&options) {
+            if launcher.restart_notice.is_none()
+                && let Some(image) = AppImage::running(&launcher.paths.assets)
+            {
+                match session::start_app_update_job(move || image.check()) {
+                    Ok(result) => {
+                        launcher.show_app_update(request, AppUpdate::Checking(result));
+                        return (launcher, windows);
+                    }
+                    Err(error) => eprintln!("Could not start Respec’s update check: {error}"),
                 }
-                Err(error) => eprintln!("Could not start Respec’s update check: {error}"),
             }
-        }
-        let setup = launcher.begin(request);
+            launcher.begin_startup(request)
+        } else {
+            launcher.begin(request)
+        };
         (launcher, Task::batch([windows, setup]))
     }
 
@@ -890,6 +896,7 @@ impl Launcher {
                     AppUpdate::Checking(_) | AppUpdate::Failed(_) => Some(Action::SkipAppUpdate),
                     _ => None,
                 },
+                Page::InstallProton { .. } => Some(Action::CheckProton),
                 Page::Folder(_) => Some(if self.region.is_some() {
                     Action::Install
                 } else {
@@ -1059,6 +1066,17 @@ impl Launcher {
             Action::Update => self.begin_ready(Operation::Update),
             Action::UpdateApp => self.install_app_update(),
             Action::SkipAppUpdate => self.skip_app_update(),
+            Action::CheckProton | Action::ContinueWithProton => {
+                let Page::InstallProton { request, .. } = &self.page else {
+                    unreachable!("Proton startup actions require the install prompt");
+                };
+                let request = request.clone();
+                if action == Action::CheckProton {
+                    self.begin_startup(request)
+                } else {
+                    self.begin(request)
+                }
+            }
             Action::Retry => self
                 .last_request
                 .clone()
@@ -1457,7 +1475,7 @@ impl Launcher {
 
     fn skip_app_update(&mut self) -> Task<Message> {
         if let Page::AppUpdate { request, .. } = &self.page {
-            return self.begin(request.clone());
+            return self.begin_startup(request.clone());
         }
         Task::none()
     }
@@ -1505,6 +1523,20 @@ impl Launcher {
                 request
             })
             .map_or_else(Task::none, |request| self.begin(request))
+    }
+
+    fn begin_startup(&mut self, request: Request) -> Task<Message> {
+        let saved = Settings::proton_directory(&self.paths.settings());
+        if let Ok(installed) = ProtonInstallations::discover(&self.paths.home)
+            && installed.needs_armada_proton(saved.as_deref())
+        {
+            self.show(Page::InstallProton {
+                request,
+                fallback: !installed.directories().is_empty(),
+            });
+            return Task::none();
+        }
+        self.begin(request)
     }
 
     fn begin(&mut self, mut request: Request) -> Task<Message> {
@@ -2357,6 +2389,71 @@ mod tests {
             state: AppUpdate::Installing(rx),
         });
         assert!(launcher.back_shortcut().is_none());
+    }
+
+    #[test]
+    fn proton_prompt_offers_exit_when_no_runtime_is_available() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut launcher = ready(dir.path());
+        launcher.show(Page::InstallProton {
+            request: Request::new(dir.path().join("custom game"), Operation::Check),
+            fallback: false,
+        });
+
+        assert_eq!(launcher.focused_action(), Some(Action::CheckProton));
+        assert_eq!(
+            view::actions(&launcher),
+            [Action::CheckProton, Action::ExitLauncher]
+        );
+        let _ = launcher.activate(Action::ContinueWithProton);
+        assert!(launcher.active.is_none());
+        assert_eq!(navigate(&mut launcher, &[Up]), Action::ExitLauncher);
+        assert!(exits(launcher.navigate(Accept)));
+    }
+
+    #[test]
+    fn proton_prompt_recheck_and_continue_resume_the_pending_startup_request() {
+        use std::os::unix::fs::PermissionsExt;
+
+        for fallback in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut launcher = ready(dir.path());
+            let profile = launcher.paths.settings();
+            fs::remove_file(&profile).unwrap();
+            let root = dir.path().join("custom game");
+            let mut request = Request::new(root.clone(), Operation::Check);
+            request.missing_folder = Some(MISSING_SAVED_FOLDER);
+            launcher.show(Page::InstallProton { request, fallback });
+
+            if fallback {
+                assert_eq!(navigate(&mut launcher, &[Down]), Action::ContinueWithProton);
+            } else {
+                let store = dir
+                    .path()
+                    .join(".steam/steam/compatibilitytools.d/armada-proton");
+                fs::create_dir_all(&store).unwrap();
+                let proton = store.join("proton");
+                fs::write(&proton, "#!/bin/sh\n").unwrap();
+                fs::set_permissions(proton, fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            let _ = launcher.navigate(Accept);
+
+            let active = launcher.active.as_ref().expect("startup resumes");
+            assert_eq!(active.request.root, root);
+            assert!(active.request.operation == Operation::Check);
+            assert!(!active.request.play);
+            loop {
+                let event = active.events.recv_timeout(Duration::from_secs(5)).unwrap();
+                if let Event::Done(outcome) = event {
+                    assert!(matches!(
+                        outcome,
+                        Ok(Outcome::Missing(MISSING_SAVED_FOLDER))
+                    ));
+                    break;
+                }
+            }
+            assert!(!profile.exists());
+        }
     }
 
     #[test]
