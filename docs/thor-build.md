@@ -53,6 +53,7 @@ The container skips the graphical WebKit test. Run it on a Linux host with Cage,
 
 ```sh
 /usr/bin/python3 -B -m unittest discover -s armada/battlenet/tests -v
+/usr/bin/python3 -B -m unittest discover -s armada/proton/tests -v
 ```
 
 The [Wine bridge checks](../armada/battlenet/bridge/README.md#build-and-checks) use a disposable Wine prefix and dummy child. Live Battle.net authentication, controller input on physical hardware, Steam overlay behavior, ZIP file picker focus and dual-screen placement require separate checks on the device. Keep account data and sign-in screenshots out of test evidence.

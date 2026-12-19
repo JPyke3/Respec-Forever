@@ -19,6 +19,7 @@ jobs:
         run: |
           /usr/bin/python3 -m unittest discover -s armada/harvest -p 'test_*.py' -v
           python3 -B -m unittest discover -s armada/battlenet/tests
+          python3 -B -m unittest discover -s armada/proton/tests
           armada/battlenet/bridge/test.sh
           luajit armada/tests/spellbook-gesture.lua
           luajit armada/tests/spellbook-save.lua
