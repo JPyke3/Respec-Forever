@@ -3,28 +3,77 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use gio::prelude::CancellableExt;
-use glib::variant::ToVariant;
+use glib::variant::{ObjectPath, ToVariant};
 
 const SECRET_SERVICE: &str = "org.freedesktop.secrets";
 const KDE_COMPAT: &str = "org.kde.secretservicecompat";
 const DBUS: &str = "org.freedesktop.DBus";
+const SECRET_PATH: &str = "/org/freedesktop/secrets";
+const SERVICE: &str = "org.freedesktop.Secret.Service";
+const CALL_TIMEOUT_MS: i32 = 1000;
 
-pub(super) fn start_if_needed(cancelled: &gio::Cancellable) -> Option<()> {
+fn daemon_call(
+    bus: &gio::DBusConnection,
+    method: &str,
+    args: Option<&glib::Variant>,
+    cancelled: &gio::Cancellable,
+) -> Option<glib::Variant> {
+    bus.call_sync(
+        Some(DBUS),
+        "/org/freedesktop/DBus",
+        DBUS,
+        method,
+        args,
+        None,
+        gio::DBusCallFlags::NONE,
+        CALL_TIMEOUT_MS,
+        Some(cancelled),
+    )
+    .ok()
+}
+
+pub(super) fn needs_setup(cancelled: &gio::Cancellable) -> Option<bool> {
     let bus = gio::bus_get_sync(gio::BusType::Session, Some(cancelled)).ok()?;
-    let call = |method, args: Option<&glib::Variant>| {
+    let owner = |name: &str| {
+        daemon_call(&bus, "GetNameOwner", Some(&(name,).to_variant()), cancelled)
+            .and_then(|reply| reply.get::<(String,)>())
+            .map(|(owner,)| owner)
+    };
+    let secret_owner = owner(SECRET_SERVICE)?;
+    if secret_owner != owner(KDE_COMPAT)? {
+        return Some(false);
+    }
+
+    let call = |interface, method, args: glib::Variant| {
         bus.call_sync(
-            Some(DBUS),
-            "/org/freedesktop/DBus",
-            DBUS,
+            Some(&secret_owner),
+            SECRET_PATH,
+            interface,
             method,
-            args,
+            Some(&args),
             None,
-            gio::DBusCallFlags::NONE,
-            1000,
+            gio::DBusCallFlags::NO_AUTO_START,
+            CALL_TIMEOUT_MS,
             Some(cancelled),
         )
         .ok()
     };
+    let (alias,) = call(SERVICE, "ReadAlias", ("default",).to_variant())?.get::<(ObjectPath,)>()?;
+    if alias.as_str() != "/" {
+        return Some(false);
+    }
+    let (collections,) = call(
+        "org.freedesktop.DBus.Properties",
+        "Get",
+        (SERVICE, "Collections").to_variant(),
+    )?
+    .get::<(glib::Variant,)>()?;
+    Some(collections.get::<Vec<ObjectPath>>()?.is_empty())
+}
+
+pub(super) fn start_if_needed(cancelled: &gio::Cancellable) -> Option<()> {
+    let bus = gio::bus_get_sync(gio::BusType::Session, Some(cancelled)).ok()?;
+    let call = |method, args| daemon_call(&bus, method, args, cancelled);
     let name = (SECRET_SERVICE,).to_variant();
     let has_owner = || {
         call("NameHasOwner", Some(&name))

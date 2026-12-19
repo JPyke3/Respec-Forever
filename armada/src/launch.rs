@@ -202,6 +202,8 @@ pub struct Runtime {
     pub container: Option<PathBuf>,
 }
 
+const ARMADA_PROTON_DIRECTORY: &str = "compatibilitytools.d/armada-proton";
+
 pub(crate) fn runtime_at(home: &Path, profile: &Path) -> Result<Runtime, String> {
     ProtonInstallations::discover(home)?.runtime(Settings::proton_directory(profile).as_deref())
 }
@@ -230,14 +232,12 @@ impl ProtonInstallations {
         let steam = [home.join(".local/share/Steam"), home.join(".steam/steam")]
             .into_iter()
             .find(|directory| directory.is_dir())
-            .ok_or_else(|| {
-                tr("Open Steam on Armada once so it can set up its runtime.").to_owned()
-            })?;
+            .ok_or_else(|| tr("Open Steam once so it can set up its runtime.").to_owned())?;
         let common = steam.join("steamapps/common");
         let runner = common.join("SteamLinuxRuntime_4-arm64/run");
         let container = executable(&runner).then_some(runner);
         let custom_tools = steam.join("compatibilitytools.d");
-        let store_proton = custom_tools.join("armada-proton");
+        let store_proton = steam.join(ARMADA_PROTON_DIRECTORY);
         let mut directories = Vec::new();
         if executable(&store_proton.join("proton")) {
             directories.push(store_proton);
@@ -277,8 +277,20 @@ impl ProtonInstallations {
         })
     }
 
+    pub(crate) fn steam(&self) -> &Path {
+        &self.steam
+    }
+
     pub(crate) fn has_override(&self) -> bool {
         self.override_dir.is_some()
+    }
+
+    pub(crate) fn needs_armada_proton(&self, saved: Option<&Path>) -> bool {
+        !self.has_override()
+            && saved.is_none()
+            && !self
+                .directories
+                .contains(&self.steam.join(ARMADA_PROTON_DIRECTORY))
     }
 
     pub(crate) fn directories(&self) -> &[PathBuf] {
@@ -309,7 +321,8 @@ impl ProtonInstallations {
             .first()
             .map(PathBuf::as_path)
             .ok_or_else(|| {
-                tr("No ARM64 Proton found. Install Armada’s ARM64 Proton through Steam.").to_owned()
+                tr("No ARM64 Proton found. Open the Respec launcher to install Armada Proton.")
+                    .into()
             })
     }
 

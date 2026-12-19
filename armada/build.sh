@@ -47,6 +47,7 @@ if [[ -n ${APPIMAGE_RELEASE_TAG:-} ]]; then
 fi
 ln -s "$id.png" "$app/.DirIcon"
 cp -a -- armada/assets "$app/armada/"
+install -Dm644 armada/proton/install.py "$app/armada/proton/install.py"
 cp -a -- armada/notices "$app/"
 install -Dm644 armada/art/loading_fields.zip "$app/armada/art/loading_fields.zip"
 install -Dm644 armada/harvest/kit.json "$app/armada/harvest/kit.json"

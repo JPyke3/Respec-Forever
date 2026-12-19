@@ -60,7 +60,7 @@ impl Paths {
         self.config.join("settings.json")
     }
 
-    fn create_storage(&self) -> Result<(), String> {
+    pub(super) fn create_storage(&self) -> Result<(), String> {
         for directory in [&self.data, &self.config, &self.state] {
             DirBuilder::new()
                 .recursive(true)

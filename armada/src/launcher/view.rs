@@ -180,6 +180,23 @@ fn page(launcher: &Launcher, layout: Layout) -> Element<'_, Message> {
             ),
             AppUpdate::Failed(error) => ("Respec update failed", column![body_text(error, layout)]),
         },
+        Page::InstallProton {
+            error: Some(error), ..
+        } => (
+            "Armada Proton installation failed",
+            column![body_text(error, layout).wrapping(text::Wrapping::WordOrGlyph)],
+        ),
+        Page::InstallProton { .. } => (
+            "Recommended for WoW Forever",
+            column![body_text(
+                "Download Armada Proton from GitHub and install it in Steam’s compatibility tools folder?",
+                layout
+            )],
+        ),
+        Page::InstallingProton { .. } => (
+            "Installing Armada Proton",
+            launch_status(&launcher.checks.status, launcher.checks.progress, layout),
+        ),
         Page::Folder(detail) if launcher.region.is_none() => (
             "Choose a game region",
             column![body_text(detail, layout), body_text("Game region", layout)],

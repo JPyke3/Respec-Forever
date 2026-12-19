@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ ${ARMADA_SURFACE:-} != launcher || ${ARMADA_GAME_FLAVOR:-} != */_forever_ || ${DSF_PROTON:-} != */fixture-proton || $HOME != */verify-armada.*/home ]]; then
+    echo 'Run inside a launcher-forever fixture.' >&2
+    exit 2
+fi
+armada-ui doctor
+window=$(armada-ui window)
+xdotool windowfocus "$window"
+sleep 1
+owner() {
+    busctl --user call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus GetNameOwner s "$1"
+}
+kde=$(owner org.kde.secretservicecompat)
+[[ $kde == "$(owner org.freedesktop.secrets)" ]]
+[[ $(busctl --user get-property org.freedesktop.secrets /org/freedesktop/secrets org.freedesktop.Secret.Service Collections) == 'ao 0' ]]
+cat > "$DSF_PROTON/proton" <<'PROTON'
+#!/bin/sh
+stat -c %a "$ARMADA_GAME_FLAVOR/login.txt" > "$ARMADA_EVIDENCE/login-mode"
+exit 125
+PROTON
+xdotool key --delay 300 Right Right Down Down Return
+sleep 1
+xdotool type 'fixture@example.invalid'
+xdotool key Return
+sleep 0.4
+xdotool type 'dummy'
+xdotool key --delay 300 Down Return
+sleep 2
+armada-ui snapshot wallet
+test ! -e "$ARMADA_GAME_FLAVOR/login.txt"
+xdotool key Return
+sleep 1
+armada-ui snapshot once
+xdotool key Return
+for attempt in {1..50}; do
+    if [[ -s $ARMADA_EVIDENCE/login-mode && ! -e $ARMADA_GAME_FLAVOR/login.txt ]]; then
+        grep -qx 600 "$ARMADA_EVIDENCE/login-mode"
+        echo 'PASS Use once staged a private login and removed it after exit'
+        exit 0
+    fi
+    sleep 0.1
+done
+echo 'FAIL Save login did not lead to a working Use once handoff' >&2
+exit 1

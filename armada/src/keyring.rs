@@ -19,7 +19,7 @@ const ACCOUNT: &CStr = c"account";
 const BATTLENET: &CStr = c"battlenet";
 const UNAVAILABLE: &str = "No system password storage is available.";
 const ACCESS_ERROR: &str = "Could not access system password storage. Sign in in the game instead.";
-
+const SAVE_ERROR: &str = "Could not save the login. Choose Use once to sign in.";
 // libsecret registers GTypes whose callbacks must remain loaded for the process lifetime.
 static LIBRARY: LazyLock<Option<libloading::Library>> =
     LazyLock::new(|| unsafe { libloading::Library::new("libsecret-1.so.0").ok() });
@@ -42,6 +42,19 @@ type StorePassword = unsafe extern "C" fn(
     Error,
     ...
 ) -> c_int;
+
+enum Access {
+    Existing,
+    Save,
+    Setup,
+}
+
+#[derive(Clone, Debug)]
+pub enum LoginChange {
+    SetupRequired,
+    Saved(PathBuf),
+    Forgotten,
+}
 
 #[derive(serde::Deserialize, serde::Serialize)]
 pub struct SavedLogin {
@@ -66,7 +79,7 @@ impl SavedLogin {
 }
 
 pub fn lookup() -> Result<Option<SavedLogin>, String> {
-    with_storage(|library, schema, cancel, error| unsafe {
+    with_storage(Access::Existing, |library, schema, cancel, error| unsafe {
         let lookup = library
             .get::<LookupPassword>(b"secret_password_lookup_sync")
             .map_err(|_| UNAVAILABLE)?;
@@ -75,7 +88,7 @@ pub fn lookup() -> Result<Option<SavedLogin>, String> {
             .map_err(|_| UNAVAILABLE)?;
         let password = lookup(
             schema,
-            cancel,
+            cancel.to_glib_none().0,
             error,
             ACCOUNT.as_ptr(),
             BATTLENET.as_ptr(),
@@ -90,16 +103,27 @@ pub fn lookup() -> Result<Option<SavedLogin>, String> {
     })
 }
 
-pub fn save(executable: PathBuf, credentials: LoginCredentials) -> Result<(), String> {
-    let failed = "The login was not saved to system password storage.";
+pub fn save(
+    executable: PathBuf,
+    credentials: LoginCredentials,
+    allow_setup: bool,
+) -> Result<LoginChange, String> {
     let saved = SavedLogin {
         version: 1,
         executable,
         credentials,
     };
-    let json = serde_json::to_vec(&saved).map_err(|_| failed)?;
-    let secret = CString::new(json).map_err(|_| failed)?;
-    with_storage(|library, schema, cancel, error| unsafe {
+    let json = serde_json::to_vec(&saved).map_err(|_| SAVE_ERROR)?;
+    let secret = CString::new(json).map_err(|_| SAVE_ERROR)?;
+    let access = if allow_setup {
+        Access::Setup
+    } else {
+        Access::Save
+    };
+    with_storage(access, |library, schema, cancel, error| unsafe {
+        if !allow_setup && kde::needs_setup(cancel) == Some(true) {
+            return Ok(LoginChange::SetupRequired);
+        }
         let store = library
             .get::<StorePassword>(b"secret_password_store_sync")
             .map_err(|_| UNAVAILABLE)?;
@@ -108,18 +132,20 @@ pub fn save(executable: PathBuf, credentials: LoginCredentials) -> Result<(), St
             ptr::null(),
             c"Respec: Forever Battle.net login".as_ptr(),
             secret.as_ptr(),
-            cancel,
+            cancel.to_glib_none().0,
             error,
             ACCOUNT.as_ptr(),
             BATTLENET.as_ptr(),
             ptr::null::<c_char>(),
         );
-        (stored != 0).then_some(()).ok_or_else(|| failed.into())
+        (stored != 0)
+            .then_some(LoginChange::Saved(saved.executable))
+            .ok_or_else(|| SAVE_ERROR.into())
     })
 }
 
 pub fn forget(marker: &Path) -> Result<(), String> {
-    with_storage(|library, schema, cancel, error| unsafe {
+    with_storage(Access::Existing, |library, schema, cancel, error| unsafe {
         let clear = library
             .get::<ClearPassword>(b"secret_password_clear_sync")
             .map_err(|_| UNAVAILABLE)?;
@@ -128,7 +154,7 @@ pub fn forget(marker: &Path) -> Result<(), String> {
             .map_err(|_| UNAVAILABLE)?;
         clear(
             schema,
-            cancel,
+            cancel.to_glib_none().0,
             error,
             ACCOUNT.as_ptr(),
             BATTLENET.as_ptr(),
@@ -139,7 +165,7 @@ pub fn forget(marker: &Path) -> Result<(), String> {
             let remaining = glib::List::<glib::Object>::from_glib_full(search(
                 schema,
                 0,
-                cancel,
+                cancel.to_glib_none().0,
                 error,
                 ACCOUNT.as_ptr(),
                 BATTLENET.as_ptr(),
@@ -161,7 +187,13 @@ pub fn forget(marker: &Path) -> Result<(), String> {
 }
 
 fn with_storage<T>(
-    operation: impl FnOnce(&libloading::Library, *const c_void, Cancel, Error) -> Result<T, String>,
+    access: Access,
+    operation: impl FnOnce(
+        &libloading::Library,
+        *const c_void,
+        &gio::Cancellable,
+        Error,
+    ) -> Result<T, String>,
 ) -> Result<T, String> {
     let library = LIBRARY.as_ref().ok_or(UNAVAILABLE)?;
     let new = unsafe { library.get::<NewSchema>(b"secret_schema_new") }.map_err(|_| UNAVAILABLE)?;
@@ -184,14 +216,19 @@ fn with_storage<T>(
     let cancelled = gio::Cancellable::new();
     let cancellation = cancelled.clone();
     let (done, stop) = mpsc::channel::<()>();
+    let timeout = Duration::from_secs(if matches!(access, Access::Setup) {
+        120
+    } else {
+        30
+    });
     let timer = std::thread::spawn(move || {
-        if stop.recv_timeout(Duration::from_secs(30)).is_err() {
+        if stop.recv_timeout(timeout).is_err() {
             cancellation.cancel();
         }
     });
     let _ = kde::start_if_needed(&cancelled);
     let mut error = ptr::null_mut();
-    let result = operation(library, schema, cancelled.to_glib_none().0, &mut error);
+    let result = operation(library, schema, &cancelled, &mut error);
     unsafe { unref(schema) };
     let _ = done.send(());
     let _ = timer.join();
@@ -199,7 +236,11 @@ fn with_storage<T>(
         result
     } else {
         drop(unsafe { from_glib_full::<_, glib::Error>(error) });
-        Err(ACCESS_ERROR.into())
+        Err(match access {
+            Access::Existing => ACCESS_ERROR,
+            Access::Save | Access::Setup => SAVE_ERROR,
+        }
+        .into())
     }
 }
 

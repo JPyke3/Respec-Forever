@@ -204,7 +204,12 @@ pub(super) fn entries(launcher: &Launcher) -> Vec<Entry<'_>> {
             ];
         }
         Some(Overlay::Login(form)) if form.password_form => {
-            let mut commands = vec![Action::SaveLogin, Action::UseOnce];
+            let save = if form.offer_setup {
+                Action::SetupWallet
+            } else {
+                Action::SaveLogin
+            };
+            let mut commands = vec![save, Action::UseOnce];
             if can_forget_login(launcher) {
                 commands.push(Action::ForgetLogin);
             }
@@ -287,6 +292,16 @@ pub(super) fn entries(launcher: &Launcher) -> Vec<Entry<'_>> {
             AppUpdate::Checking(_) | AppUpdate::Failed(_) => &[Action::SkipAppUpdate],
             _ => &[],
         },
+        Page::InstallProton { fallback: true, .. } => &[
+            Action::InstallProton,
+            Action::ContinueWithProton,
+            Action::ExitLauncher,
+        ],
+        Page::InstallProton {
+            fallback: false, ..
+        } => &[Action::InstallProton, Action::ExitLauncher],
+        Page::InstallingProton { job, .. } if !job.cancelling() => &[Action::CancelSetup],
+        Page::InstallingProton { .. } => &[],
         Page::Working if !launcher.cancelled() => &[Action::CancelSetup],
         Page::Working | Page::Opening { .. } => &[],
         Page::Failed(_)
@@ -331,6 +346,11 @@ fn command(launcher: &Launcher, action: Action, enabled: bool) -> Entry<'static>
             Page::AppUpdate { state, .. } => state.skip_label(),
             _ => unreachable!(),
         },
+        Action::InstallProton => match &launcher.page {
+            Page::InstallProton { error: Some(_), .. } => "Try again",
+            _ => "Install Armada Proton",
+        },
+        Action::ContinueWithProton => "Continue with existing Proton",
         Action::CancelSetup => "Cancel",
         Action::Retry => "Try again",
         Action::Play => "Play",
@@ -343,6 +363,7 @@ fn command(launcher: &Launcher, action: Action, enabled: bool) -> Entry<'static>
         Action::UseFolder => "Use folder",
         Action::UseOnce => "Use once",
         Action::SaveLogin => "Save login",
+        Action::SetupWallet => "Set up and save",
         Action::ForgetLogin => "Forget saved login",
         Action::Edit(_)
         | Action::Graphics

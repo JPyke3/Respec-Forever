@@ -1,6 +1,7 @@
 mod addons;
 mod artwork;
 mod lower;
+mod proton;
 mod session;
 mod view;
 
@@ -21,6 +22,7 @@ use regex::Regex;
 use crate::appearance::{Appearance, Presentation};
 use crate::appimage::{self, AppImage, RestartNotice};
 use crate::companion::controller::Display as ControllerDisplay;
+use crate::keyring::LoginChange;
 use crate::launch::{
     self, EnhancementSlot, Game, LaunchChoice, LaunchPreferences, LoginCredentials, PlayDisplay,
     ProtonInstallations, Region, Settings, StartupDisplays, vela,
@@ -123,6 +125,8 @@ enum Action {
     Update,
     UpdateApp,
     SkipAppUpdate,
+    InstallProton,
+    ContinueWithProton,
     Retry,
     CancelSetup,
     Play,
@@ -144,6 +148,7 @@ enum Action {
     UseFolder,
     UseOnce,
     SaveLogin,
+    SetupWallet,
     ForgetLogin,
 }
 
@@ -188,7 +193,7 @@ enum Message {
     Addons(addons::Ticket, addons::Event),
     Edit(Edit),
     FolderSelected(u64, Option<PathBuf>),
-    LoginStored(Result<Option<PathBuf>, String>),
+    LoginStored(Result<LoginChange, String>),
     VelaDetected(u64, Option<vela::Capabilities>),
     Key(window::Id, PadButton),
     WindowOpened(window::Id),
@@ -202,10 +207,24 @@ enum Message {
 }
 
 enum Page {
-    AppUpdate { request: Request, state: AppUpdate },
+    AppUpdate {
+        request: Request,
+        state: AppUpdate,
+    },
+    InstallProton {
+        request: Request,
+        fallback: bool,
+        error: Option<String>,
+    },
+    InstallingProton {
+        request: Request,
+        job: proton::Install,
+    },
     Folder(String),
     Working,
-    Opening { show_startup_hint: bool },
+    Opening {
+        show_startup_hint: bool,
+    },
     Ready,
     Addons(addons::Manager),
     Settings(SettingsPage),
@@ -291,6 +310,7 @@ enum Overlay {
 #[derive(Default)]
 struct LoginForm {
     password_form: bool,
+    offer_setup: bool,
     email: String,
     password: String,
     notice: Option<String>,
@@ -409,19 +429,22 @@ impl Launcher {
             launcher.ask_folder(reason);
             return (launcher, windows);
         }
-        if launcher.restart_notice.is_none()
-            && Request::checks_app_update(&options)
-            && let Some(image) = AppImage::running(&launcher.paths.assets)
-        {
-            match session::start_app_update_job(move || image.check()) {
-                Ok(result) => {
-                    launcher.show_app_update(request, AppUpdate::Checking(result));
-                    return (launcher, windows);
+        let setup = if Request::checks_app_update(&options) {
+            if launcher.restart_notice.is_none()
+                && let Some(image) = AppImage::running(&launcher.paths.assets)
+            {
+                match session::start_app_update_job(move || image.check()) {
+                    Ok(result) => {
+                        launcher.show_app_update(request, AppUpdate::Checking(result));
+                        return (launcher, windows);
+                    }
+                    Err(error) => eprintln!("Could not start Respec’s update check: {error}"),
                 }
-                Err(error) => eprintln!("Could not start Respec’s update check: {error}"),
             }
-        }
-        let setup = launcher.begin(request);
+            launcher.begin_startup(request)
+        } else {
+            launcher.begin(request)
+        };
         (launcher, Task::batch([windows, setup]))
     }
 
@@ -763,18 +786,39 @@ impl Launcher {
                 Task::none()
             }
             Message::LoginStored(result) => {
-                if let Some(Overlay::Login(form)) = &mut self.overlay {
-                    match result {
-                        Ok(saved_for) => {
-                            self.login = saved_for.clone().map_or(Login::Manual, Login::Saved);
-                            self.saved_for = saved_for;
-                            self.show(Page::Ready);
+                let Some(Overlay::Login(form)) = &mut self.overlay else {
+                    return Task::none();
+                };
+                form.busy = false;
+                match result {
+                    Ok(LoginChange::Saved(path)) => {
+                        self.login = Login::Saved(path.clone());
+                        self.saved_for = Some(path);
+                        self.show(Page::Ready);
+                    }
+                    Ok(LoginChange::Forgotten) => {
+                        self.login = Login::Manual;
+                        self.saved_for = None;
+                        self.show(Page::Ready);
+                    }
+                    Ok(LoginChange::SetupRequired) => {
+                        form.offer_setup = !launch::launched_by_steam()
+                            && std::env::var_os("GAMESCOPE_WAYLAND_DISPLAY").is_none();
+                        form.notice = Some(if form.offer_setup {
+                            "Set up KDE Wallet to save your login, or choose Use once for a temporary login.txt."
+                        } else {
+                            "Open Respec in Desktop Mode to set up KDE Wallet. Use once creates a temporary login.txt."
+                        }.into());
+                        self.focus = Some(Action::UseOnce);
+                        return view::reveal_focus();
+                    }
+                    Err(error) => {
+                        form.notice = Some(error);
+                        if !form.confirm_forget {
+                            self.focus = Some(Action::UseOnce);
+                            return view::reveal_focus();
                         }
-                        Err(error) => {
-                            form.notice = Some(error);
-                            form.busy = false;
-                            form.confirm_forget = false;
-                        }
+                        form.confirm_forget = false;
                     }
                 }
                 Task::none()
@@ -790,7 +834,12 @@ impl Launcher {
                 Task::none()
             }
             Message::Tick => {
-                let mut tasks = vec![self.poll_app_update(), self.poll_worker(), self.poll_art()];
+                let mut tasks = vec![
+                    self.poll_proton(),
+                    self.poll_app_update(),
+                    self.poll_worker(),
+                    self.poll_art(),
+                ];
                 if let Some(lower) = &mut self.lower
                     && let Err(error) = lower
                         .poll()
@@ -866,6 +915,10 @@ impl Launcher {
                     AppUpdate::Checking(_) | AppUpdate::Failed(_) => Some(Action::SkipAppUpdate),
                     _ => None,
                 },
+                Page::InstallProton { .. } => Some(Action::InstallProton),
+                Page::InstallingProton { ref job, .. } => {
+                    (!job.cancelling()).then_some(Action::CancelSetup)
+                }
                 Page::Folder(_) => Some(if self.region.is_some() {
                     Action::Install
                 } else {
@@ -896,6 +949,9 @@ impl Launcher {
             (Page::Addons(manager), None) => manager
                 .back_shortcut()
                 .map(|(input, label)| (Shortcut::Addon(input), label)),
+            (Page::InstallingProton { job, .. }, None) if !job.cancelling() => {
+                Some((Shortcut::CancelSetup, "Cancel"))
+            }
             (Page::Working, None) if !self.cancelled() => Some((Shortcut::CancelSetup, "Cancel")),
             (Page::AppUpdate { state, .. }, None) => match state {
                 AppUpdate::Installing(_) => None,
@@ -1035,6 +1091,17 @@ impl Launcher {
             Action::Update => self.begin_ready(Operation::Update),
             Action::UpdateApp => self.install_app_update(),
             Action::SkipAppUpdate => self.skip_app_update(),
+            Action::InstallProton | Action::ContinueWithProton => {
+                let Page::InstallProton { request, .. } = &self.page else {
+                    unreachable!("Proton startup actions require the install prompt");
+                };
+                let request = request.clone();
+                if action == Action::InstallProton {
+                    self.install_proton(request)
+                } else {
+                    self.begin(request)
+                }
+            }
             Action::Retry => self
                 .last_request
                 .clone()
@@ -1176,7 +1243,7 @@ impl Launcher {
                 let root = PathBuf::from(path.as_str());
                 self.begin(Request::new(root, Operation::Check))
             }
-            Action::UseOnce | Action::SaveLogin => self.submit_login(action == Action::SaveLogin),
+            Action::UseOnce | Action::SaveLogin | Action::SetupWallet => self.submit_login(action),
             Action::ForgetLogin => self.forget_login(),
         }
     }
@@ -1230,7 +1297,7 @@ impl Launcher {
         )
     }
 
-    fn submit_login(&mut self, save: bool) -> Task<Message> {
+    fn submit_login(&mut self, action: Action) -> Task<Message> {
         let (Some(Overlay::Login(form)), Some(game)) = (&mut self.overlay, &self.ready_game) else {
             return Task::none();
         };
@@ -1244,13 +1311,19 @@ impl Launcher {
             return Task::none();
         }
         let executable = game.executable.clone();
-        if save {
+        if action != Action::UseOnce {
+            let setup = action == Action::SetupWallet && form.offer_setup;
             form.busy = true;
-            form.notice = Some("Opening Respec’s password storage…".into());
-            Self::store_login(move || {
-                crate::keyring::save(executable.clone(), credentials)?;
-                Ok(Some(executable))
-            })
+            form.confirm_forget = false;
+            form.notice = Some(
+                if setup {
+                    "Complete setup in the KDE Wallet window to save your login."
+                } else {
+                    "Opening Respec’s password storage…"
+                }
+                .into(),
+            );
+            Self::store_login(move || crate::keyring::save(executable, credentials, setup))
         } else {
             self.login = Login::Once(executable, Arc::new(credentials));
             self.show(Page::Ready);
@@ -1275,11 +1348,11 @@ impl Launcher {
         form.busy = true;
         form.notice = Some("Opening Respec’s password storage…".into());
         let marker = self.paths.config.join("use-saved-login");
-        Self::store_login(move || crate::keyring::forget(&marker).map(|()| None))
+        Self::store_login(move || crate::keyring::forget(&marker).map(|()| LoginChange::Forgotten))
     }
 
     fn store_login(
-        operation: impl FnOnce() -> Result<Option<PathBuf>, String> + Send + 'static,
+        operation: impl FnOnce() -> Result<LoginChange, String> + Send + 'static,
     ) -> Task<Message> {
         Task::perform(
             async move {
@@ -1350,6 +1423,13 @@ impl Launcher {
     }
 
     fn close(&mut self) -> Task<Message> {
+        if let Page::InstallingProton { job, .. } = &mut self.page {
+            job.cancel();
+            self.focus = None;
+            self.checks.status = "Cancelling installation…".into();
+            self.checks.progress = None;
+            return Task::none();
+        }
         if let Page::Addons(manager) = &mut self.page
             && manager.busy()
         {
@@ -1427,7 +1507,7 @@ impl Launcher {
 
     fn skip_app_update(&mut self) -> Task<Message> {
         if let Page::AppUpdate { request, .. } = &self.page {
-            return self.begin(request.clone());
+            return self.begin_startup(request.clone());
         }
         Task::none()
     }
@@ -1475,6 +1555,64 @@ impl Launcher {
                 request
             })
             .map_or_else(Task::none, |request| self.begin(request))
+    }
+
+    fn missing_proton(&self) -> Option<ProtonInstallations> {
+        let saved = Settings::proton_directory(&self.paths.settings());
+        ProtonInstallations::discover(&self.paths.home)
+            .ok()
+            .filter(|installed| installed.needs_armada_proton(saved.as_deref()))
+    }
+
+    fn begin_startup(&mut self, request: Request) -> Task<Message> {
+        self.prompt_proton(request, None)
+    }
+
+    fn prompt_proton(&mut self, request: Request, error: Option<String>) -> Task<Message> {
+        let Some(installed) = self.missing_proton() else {
+            return self.begin(request);
+        };
+        self.show(Page::InstallProton {
+            request,
+            fallback: !installed.directories().is_empty(),
+            error,
+        });
+        Task::none()
+    }
+
+    fn install_proton(&mut self, request: Request) -> Task<Message> {
+        let Some(installed) = self.missing_proton() else {
+            return self.begin(request);
+        };
+        match proton::Install::start(self.paths.clone(), installed.steam()) {
+            Ok(job) => {
+                self.checks = Checks {
+                    status: "Checking the latest release…".into(),
+                    progress: None,
+                };
+                self.show(Page::InstallingProton { request, job });
+                Task::none()
+            }
+            Err(error) => self.prompt_proton(request, Some(error.to_string())),
+        }
+    }
+
+    fn poll_proton(&mut self) -> Task<Message> {
+        let Page::InstallingProton { request, job } = &self.page else {
+            return Task::none();
+        };
+        let Some(result) = job.poll(&mut self.checks) else {
+            return Task::none();
+        };
+        let error =
+            if job.cancelling() {
+                None
+            } else {
+                Some(result.err().unwrap_or_else(|| {
+                    "Steam’s Armada Proton installation could not be found.".into()
+                }))
+            };
+        self.prompt_proton(request.clone(), error)
     }
 
     fn begin(&mut self, mut request: Request) -> Task<Message> {
@@ -2209,6 +2347,52 @@ mod tests {
     }
 
     #[test]
+    fn use_once_accepts_unsaved_credentials_even_after_a_failed_save() {
+        let dir = tempfile::tempdir().unwrap();
+        for save_result in [
+            None,
+            Some(Ok(LoginChange::SetupRequired)),
+            Some(Err("Wallet unavailable".into())),
+        ] {
+            let mut launcher = ready(dir.path());
+            let _ = launcher.select_category(Category::BattleNet);
+            let _ = launcher.activate(Action::PasswordLogin);
+            let email = "player@example.invalid";
+            let password = "fixture password";
+            for (field, value) in [(Field::Email, email), (Field::Password, password)] {
+                let _ = launcher.update(Message::Edit(Edit {
+                    field,
+                    value: value.into(),
+                }));
+            }
+            if let Some(result) = save_result {
+                let _ = launcher.update(Message::Action(Action::SaveLogin));
+                let _ = launcher.update(Message::LoginStored(result));
+                assert!(matches!(
+                    &launcher.overlay,
+                    Some(Overlay::Login(form)) if !form.busy && form.notice.is_some()
+                ));
+                assert!(matches!(launcher.sign_in(), SignIn::InGame));
+                assert_eq!(launcher.focused_action(), Some(Action::UseOnce));
+                let _ = launcher.navigate(Accept);
+            } else {
+                let _ = launcher.update(Message::Action(Action::UseOnce));
+            }
+            assert!(launcher.overlay.is_none());
+            assert!(launcher.saved_for.is_none());
+            let Login::Once(executable, credentials) = &launcher.login else {
+                panic!("Expected the one-use login to be selected");
+            };
+            assert_eq!(
+                executable,
+                &launcher.ready_game.as_ref().unwrap().executable
+            );
+            assert_eq!(credentials.email, email);
+            assert_eq!(credentials.password, password);
+        }
+    }
+
+    #[test]
     fn stale_addon_footer_cannot_leave_a_new_phase() {
         let dir = tempfile::tempdir().unwrap();
         let mut launcher = ready(dir.path());
@@ -2281,6 +2465,143 @@ mod tests {
             state: AppUpdate::Installing(rx),
         });
         assert!(launcher.back_shortcut().is_none());
+    }
+
+    #[test]
+    fn proton_prompt_offers_exit_when_no_runtime_is_available() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut launcher = ready(dir.path());
+        launcher.show(Page::InstallProton {
+            request: Request::new(dir.path().join("custom game"), Operation::Check),
+            fallback: false,
+            error: None,
+        });
+
+        assert_eq!(launcher.focused_action(), Some(Action::InstallProton));
+        assert_eq!(
+            view::actions(&launcher),
+            [Action::InstallProton, Action::ExitLauncher]
+        );
+        let _ = launcher.activate(Action::ContinueWithProton);
+        assert!(launcher.active.is_none());
+        assert_eq!(navigate(&mut launcher, &[Up]), Action::ExitLauncher);
+        assert!(exits(launcher.navigate(Accept)));
+    }
+
+    #[test]
+    fn proton_prompt_recheck_and_continue_resume_the_pending_startup_request() {
+        use std::os::unix::fs::PermissionsExt;
+
+        for fallback in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut launcher = ready(dir.path());
+            let profile = launcher.paths.settings();
+            fs::remove_file(&profile).unwrap();
+            let root = dir.path().join("custom game");
+            let mut request = Request::new(root.clone(), Operation::Check);
+            request.missing_folder = Some(MISSING_SAVED_FOLDER);
+            launcher.show(Page::InstallProton {
+                request,
+                fallback,
+                error: None,
+            });
+
+            if fallback {
+                assert_eq!(navigate(&mut launcher, &[Down]), Action::ContinueWithProton);
+            } else {
+                let store = dir
+                    .path()
+                    .join(".steam/steam/compatibilitytools.d/armada-proton");
+                fs::create_dir_all(&store).unwrap();
+                let proton = store.join("proton");
+                fs::write(&proton, "#!/bin/sh\n").unwrap();
+                fs::set_permissions(proton, fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            let _ = launcher.navigate(Accept);
+
+            let active = launcher.active.as_ref().expect("startup resumes");
+            assert_eq!(active.request.root, root);
+            assert!(active.request.operation == Operation::Check);
+            assert!(!active.request.play);
+            loop {
+                let event = active.events.recv_timeout(Duration::from_secs(5)).unwrap();
+                if let Event::Done(outcome) = event {
+                    assert!(matches!(
+                        outcome,
+                        Ok(Outcome::Missing(MISSING_SAVED_FOLDER))
+                    ));
+                    break;
+                }
+            }
+            assert!(!profile.exists());
+        }
+    }
+
+    #[test]
+    fn proton_install_cancels_retries_and_resumes_the_original_request() {
+        #[track_caller]
+        fn wait_for(launcher: &mut Launcher, done: impl Fn(&Launcher) -> bool) {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while !done(launcher) {
+                assert!(std::time::Instant::now() < deadline, "installer timed out");
+                let _ = launcher.poll_proton();
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut launcher = ready(dir.path());
+        let root = dir.path().join("custom game");
+        let steam = dir.path().join(".local/share/Steam");
+        let tools = steam.join("compatibilitytools.d");
+        fs::create_dir_all(&steam).unwrap();
+        let helper = dir.path().join("proton/install.py");
+        fs::create_dir_all(helper.parent().unwrap()).unwrap();
+        fs::write(&helper, "import time; print('download 42'); time.sleep(60)").unwrap();
+
+        let _ = launcher.begin_startup(Request::new(root.clone(), Operation::Check));
+        assert!(!tools.exists());
+        let _ = launcher.navigate(Accept);
+        wait_for(&mut launcher, |launcher| {
+            launcher.checks.progress == Some(0.42)
+        });
+        assert_eq!(launcher.focused_action(), Some(Action::CancelSetup));
+        let _ = launcher.navigate(Back);
+        wait_for(&mut launcher, |launcher| {
+            matches!(launcher.page, Page::InstallProton { error: None, .. })
+        });
+        assert!(tools.read_dir().unwrap().next().is_none());
+
+        fs::write(&helper, "raise SystemExit('Checksum mismatch')").unwrap();
+        let _ = launcher.navigate(Accept);
+        wait_for(
+            &mut launcher,
+            |launcher| matches!(&launcher.page, Page::InstallProton { error: Some(error), .. } if error == "Checksum mismatch"),
+        );
+        assert_eq!(launcher.focused_action(), Some(Action::InstallProton));
+        assert!(tools.read_dir().unwrap().next().is_none());
+
+        fs::write(
+            &helper,
+            r#"import sys, pathlib
+staging = pathlib.Path(sys.argv[2])
+assert staging.stat().st_mode & 0o077 == 0
+proton = pathlib.Path(sys.argv[1]) / 'compatibilitytools.d/armada-proton/proton'
+proton.parent.mkdir()
+proton.write_text('#!/bin/sh')
+proton.chmod(0o700)
+"#,
+        )
+        .unwrap();
+        let _ = launcher.navigate(Accept);
+        wait_for(&mut launcher, |launcher| launcher.active.is_some());
+        let active = launcher.active.as_ref().unwrap();
+        assert_eq!(active.request.root, root);
+        assert_eq!(tools.read_dir().unwrap().count(), 1);
+        while !matches!(
+            active.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Event::Done(_)
+        ) {}
     }
 
     #[test]
