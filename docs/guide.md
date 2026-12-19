@@ -55,7 +55,11 @@ During updates and startup, **Game** stays highlighted. A moving gold light mean
 
 - **Sign in with Battle.net** selects experimental browser sign-in. Press **Play** to open Blizzard’s website in a private WebKit window. Check the displayed site before entering details. Use touch or the Steam keyboard for account entry and verification. Respec requests a fresh session using the Wine helper. This option does not save your password or remove an existing wallet login. The choice lasts for this launcher session. Close the window to cancel. If sign-in fails, choose **Battle.net → Use game sign-in**.
 - **Use game sign-in** leaves sign-in to WoW.
-- **Email and password** opens the existing **Use once** and **Save login** form. A saved login uses the system wallet for this client. To remove one, choose **Forget saved login** twice.
+- **Email and password** lets you choose **Use once** or **Save login**. A saved login uses the system wallet for this client. To remove one, choose **Forget saved login** twice.
+
+If KDE Wallet has no wallet yet, **Save login** keeps both fields and highlights **Use once**. Select it and press **Play** to sign in for this launch using a temporary `login.txt`.
+
+To save the login instead, switch to Desktop Mode and open the AppImage directly outside Steam. Choose **Battle.net → Email and password**, enter your details and select **Save login**. Choose **Set up and save** and complete the KDE Wallet wizard. The wallet password protects your wallet. Respec reuses the saved login for this client on later launches.
 
 Browser sign-in requires the packaged helper, a WoW Forever build number in `.build.info`, and host Python 3 with PyGObject, GTK 4 and WebKitGTK 6.0. The browser starts a new private session each time. Third-party challenges and authenticator flows may fail. The bridge stores a Windows-protected game credential in the Proton prefix during play and removes it on normal exit. A forced shutdown can leave that protected entry behind.
 

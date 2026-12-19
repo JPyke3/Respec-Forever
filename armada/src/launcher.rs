@@ -21,6 +21,7 @@ use regex::Regex;
 use crate::appearance::{Appearance, Presentation};
 use crate::appimage::{self, AppImage, RestartNotice};
 use crate::companion::controller::Display as ControllerDisplay;
+use crate::keyring::LoginChange;
 use crate::launch::{
     self, EnhancementSlot, Game, LaunchChoice, LaunchPreferences, LoginCredentials, PlayDisplay,
     ProtonInstallations, Region, Settings, StartupDisplays, vela,
@@ -144,6 +145,7 @@ enum Action {
     UseFolder,
     UseOnce,
     SaveLogin,
+    SetupWallet,
     ForgetLogin,
 }
 
@@ -188,7 +190,7 @@ enum Message {
     Addons(addons::Ticket, addons::Event),
     Edit(Edit),
     FolderSelected(u64, Option<PathBuf>),
-    LoginStored(Result<Option<PathBuf>, String>),
+    LoginStored(Result<LoginChange, String>),
     VelaDetected(u64, Option<vela::Capabilities>),
     Key(window::Id, PadButton),
     WindowOpened(window::Id),
@@ -291,6 +293,7 @@ enum Overlay {
 #[derive(Default)]
 struct LoginForm {
     password_form: bool,
+    offer_setup: bool,
     email: String,
     password: String,
     notice: Option<String>,
@@ -763,18 +766,39 @@ impl Launcher {
                 Task::none()
             }
             Message::LoginStored(result) => {
-                if let Some(Overlay::Login(form)) = &mut self.overlay {
-                    match result {
-                        Ok(saved_for) => {
-                            self.login = saved_for.clone().map_or(Login::Manual, Login::Saved);
-                            self.saved_for = saved_for;
-                            self.show(Page::Ready);
+                let Some(Overlay::Login(form)) = &mut self.overlay else {
+                    return Task::none();
+                };
+                form.busy = false;
+                match result {
+                    Ok(LoginChange::Saved(path)) => {
+                        self.login = Login::Saved(path.clone());
+                        self.saved_for = Some(path);
+                        self.show(Page::Ready);
+                    }
+                    Ok(LoginChange::Forgotten) => {
+                        self.login = Login::Manual;
+                        self.saved_for = None;
+                        self.show(Page::Ready);
+                    }
+                    Ok(LoginChange::SetupRequired) => {
+                        form.offer_setup = !launch::launched_by_steam()
+                            && std::env::var_os("GAMESCOPE_WAYLAND_DISPLAY").is_none();
+                        form.notice = Some(if form.offer_setup {
+                            "Set up KDE Wallet to save your login, or choose Use once for a temporary login.txt."
+                        } else {
+                            "Open Respec in Desktop Mode to set up KDE Wallet. Use once creates a temporary login.txt."
+                        }.into());
+                        self.focus = Some(Action::UseOnce);
+                        return view::reveal_focus();
+                    }
+                    Err(error) => {
+                        form.notice = Some(error);
+                        if !form.confirm_forget {
+                            self.focus = Some(Action::UseOnce);
+                            return view::reveal_focus();
                         }
-                        Err(error) => {
-                            form.notice = Some(error);
-                            form.busy = false;
-                            form.confirm_forget = false;
-                        }
+                        form.confirm_forget = false;
                     }
                 }
                 Task::none()
@@ -1176,7 +1200,7 @@ impl Launcher {
                 let root = PathBuf::from(path.as_str());
                 self.begin(Request::new(root, Operation::Check))
             }
-            Action::UseOnce | Action::SaveLogin => self.submit_login(action == Action::SaveLogin),
+            Action::UseOnce | Action::SaveLogin | Action::SetupWallet => self.submit_login(action),
             Action::ForgetLogin => self.forget_login(),
         }
     }
@@ -1230,7 +1254,7 @@ impl Launcher {
         )
     }
 
-    fn submit_login(&mut self, save: bool) -> Task<Message> {
+    fn submit_login(&mut self, action: Action) -> Task<Message> {
         let (Some(Overlay::Login(form)), Some(game)) = (&mut self.overlay, &self.ready_game) else {
             return Task::none();
         };
@@ -1244,13 +1268,19 @@ impl Launcher {
             return Task::none();
         }
         let executable = game.executable.clone();
-        if save {
+        if action != Action::UseOnce {
+            let setup = action == Action::SetupWallet && form.offer_setup;
             form.busy = true;
-            form.notice = Some("Opening Respec’s password storage…".into());
-            Self::store_login(move || {
-                crate::keyring::save(executable.clone(), credentials)?;
-                Ok(Some(executable))
-            })
+            form.confirm_forget = false;
+            form.notice = Some(
+                if setup {
+                    "Complete setup in the KDE Wallet window to save your login."
+                } else {
+                    "Opening Respec’s password storage…"
+                }
+                .into(),
+            );
+            Self::store_login(move || crate::keyring::save(executable, credentials, setup))
         } else {
             self.login = Login::Once(executable, Arc::new(credentials));
             self.show(Page::Ready);
@@ -1275,11 +1305,11 @@ impl Launcher {
         form.busy = true;
         form.notice = Some("Opening Respec’s password storage…".into());
         let marker = self.paths.config.join("use-saved-login");
-        Self::store_login(move || crate::keyring::forget(&marker).map(|()| None))
+        Self::store_login(move || crate::keyring::forget(&marker).map(|()| LoginChange::Forgotten))
     }
 
     fn store_login(
-        operation: impl FnOnce() -> Result<Option<PathBuf>, String> + Send + 'static,
+        operation: impl FnOnce() -> Result<LoginChange, String> + Send + 'static,
     ) -> Task<Message> {
         Task::perform(
             async move {
@@ -2206,6 +2236,52 @@ mod tests {
         form.busy = false;
         assert_eq!(navigate(&mut launcher, &[Back]), Action::PasswordLogin);
         assert_eq!(navigate(&mut launcher, &[Back]), Action::Play);
+    }
+
+    #[test]
+    fn use_once_accepts_unsaved_credentials_even_after_a_failed_save() {
+        let dir = tempfile::tempdir().unwrap();
+        for save_result in [
+            None,
+            Some(Ok(LoginChange::SetupRequired)),
+            Some(Err("Wallet unavailable".into())),
+        ] {
+            let mut launcher = ready(dir.path());
+            let _ = launcher.select_category(Category::BattleNet);
+            let _ = launcher.activate(Action::PasswordLogin);
+            let email = "player@example.invalid";
+            let password = "fixture password";
+            for (field, value) in [(Field::Email, email), (Field::Password, password)] {
+                let _ = launcher.update(Message::Edit(Edit {
+                    field,
+                    value: value.into(),
+                }));
+            }
+            if let Some(result) = save_result {
+                let _ = launcher.update(Message::Action(Action::SaveLogin));
+                let _ = launcher.update(Message::LoginStored(result));
+                assert!(matches!(
+                    &launcher.overlay,
+                    Some(Overlay::Login(form)) if !form.busy && form.notice.is_some()
+                ));
+                assert!(matches!(launcher.sign_in(), SignIn::InGame));
+                assert_eq!(launcher.focused_action(), Some(Action::UseOnce));
+                let _ = launcher.navigate(Accept);
+            } else {
+                let _ = launcher.update(Message::Action(Action::UseOnce));
+            }
+            assert!(launcher.overlay.is_none());
+            assert!(launcher.saved_for.is_none());
+            let Login::Once(executable, credentials) = &launcher.login else {
+                panic!("Expected the one-use login to be selected");
+            };
+            assert_eq!(
+                executable,
+                &launcher.ready_game.as_ref().unwrap().executable
+            );
+            assert_eq!(credentials.email, email);
+            assert_eq!(credentials.password, password);
+        }
     }
 
     #[test]

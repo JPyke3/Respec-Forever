@@ -204,7 +204,12 @@ pub(super) fn entries(launcher: &Launcher) -> Vec<Entry<'_>> {
             ];
         }
         Some(Overlay::Login(form)) if form.password_form => {
-            let mut commands = vec![Action::SaveLogin, Action::UseOnce];
+            let save = if form.offer_setup {
+                Action::SetupWallet
+            } else {
+                Action::SaveLogin
+            };
+            let mut commands = vec![save, Action::UseOnce];
             if can_forget_login(launcher) {
                 commands.push(Action::ForgetLogin);
             }
@@ -343,6 +348,7 @@ fn command(launcher: &Launcher, action: Action, enabled: bool) -> Entry<'static>
         Action::UseFolder => "Use folder",
         Action::UseOnce => "Use once",
         Action::SaveLogin => "Save login",
+        Action::SetupWallet => "Set up and save",
         Action::ForgetLogin => "Forget saved login",
         Action::Edit(_)
         | Action::Graphics
