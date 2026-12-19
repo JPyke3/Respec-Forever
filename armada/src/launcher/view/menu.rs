@@ -293,13 +293,15 @@ pub(super) fn entries(launcher: &Launcher) -> Vec<Entry<'_>> {
             _ => &[],
         },
         Page::InstallProton { fallback: true, .. } => &[
-            Action::CheckProton,
+            Action::InstallProton,
             Action::ContinueWithProton,
             Action::ExitLauncher,
         ],
         Page::InstallProton {
             fallback: false, ..
-        } => &[Action::CheckProton, Action::ExitLauncher],
+        } => &[Action::InstallProton, Action::ExitLauncher],
+        Page::InstallingProton { job, .. } if !job.cancelling() => &[Action::CancelSetup],
+        Page::InstallingProton { .. } => &[],
         Page::Working if !launcher.cancelled() => &[Action::CancelSetup],
         Page::Working | Page::Opening { .. } => &[],
         Page::Failed(_)
@@ -344,7 +346,10 @@ fn command(launcher: &Launcher, action: Action, enabled: bool) -> Entry<'static>
             Page::AppUpdate { state, .. } => state.skip_label(),
             _ => unreachable!(),
         },
-        Action::CheckProton => "Check again",
+        Action::InstallProton => match &launcher.page {
+            Page::InstallProton { error: Some(_), .. } => "Try again",
+            _ => "Install Armada Proton",
+        },
         Action::ContinueWithProton => "Continue with existing Proton",
         Action::CancelSetup => "Cancel",
         Action::Retry => "Try again",

@@ -16,7 +16,7 @@ use iced::{
 };
 
 use crate::companion::controller::Face;
-use crate::launch::{ARMADA_PROTON_STORE_ROUTE, EnhancementSlot};
+use crate::launch::EnhancementSlot;
 use crate::loading::Screen;
 use crate::localization::{tr, tr_format};
 use crate::skin::{self, SERIF};
@@ -180,11 +180,22 @@ fn page(launcher: &Launcher, layout: Layout) -> Element<'_, Message> {
             ),
             AppUpdate::Failed(error) => ("Respec update failed", column![body_text(error, layout)]),
         },
+        Page::InstallProton {
+            error: Some(error), ..
+        } => (
+            "Armada Proton installation failed",
+            column![body_text(error, layout).wrapping(text::Wrapping::WordOrGlyph)],
+        ),
         Page::InstallProton { .. } => (
-            "Install Armada Proton",
-            column![
-                body_text(ARMADA_PROTON_STORE_ROUTE, layout).wrapping(text::Wrapping::WordOrGlyph)
-            ],
+            "Recommended for WoW Forever",
+            column![body_text(
+                "Download Armada Proton from GitHub and install it in Steam’s compatibility tools folder?",
+                layout
+            )],
+        ),
+        Page::InstallingProton { .. } => (
+            "Installing Armada Proton",
+            launch_status(&launcher.checks.status, launcher.checks.progress, layout),
         ),
         Page::Folder(detail) if launcher.region.is_none() => (
             "Choose a game region",

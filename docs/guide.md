@@ -4,7 +4,11 @@
 
 ### Install the WoW compatibility runtime
 
-Open **Decky → Armada Store → Compatibility Tools → Armada Proton** and choose **Install**. If the launcher shows **Install Armada Proton**, choose **Check again** after installation. Respec detects the executable in Steam’s compatibility tools folder and resumes setup.
+Open Steam once to set up its folders. Start the Respec AppImage and choose **Install Armada Proton** when prompted. Respec downloads the [official ARM64 release](https://github.com/armada-os/armada-proton/releases/latest), verifies its SHA-256 checksum and installs it in Steam’s `compatibilitytools.d/armada-proton` folder. Setup resumes automatically. The installer uses Python 3.10 or later and needs no administrator access.
+
+Choose **Cancel** to stop the download or **Try again** after a failure. Respec removes temporary files and leaves existing installations alone.
+
+Armada Store recognizes the installed folder. Its current update checker requires a Store-managed version record, so it won’t offer updates for this installation. Respec leaves the Store’s records alone.
 
 If another compatible Proton is available, **Continue with existing Proton** skips the recommendation for this launch. To keep using a different build, choose it under **Settings → Proton version**. Respec respects a saved selection or a `DSF_PROTON` override.
 
@@ -99,7 +103,7 @@ To add in-game graphics tuning, open **Add-ons → Smart Graphics → Install**.
 
 ### Choose a Proton version
 
-Open **Settings → Proton version**. **Automatic (Armada default)** first looks for an executable `compatibilitytools.d/armada-proton/proton` in your Steam directory. Armada Store Proton can run without **Steam Linux Runtime 4 (ARM64)**. If Armada Store Proton is unavailable, Automatic tries the system ARM64 Proton. With **Steam Linux Runtime 4 (ARM64)** installed, Automatic then tries other Steam ARM64 builds, starting with the patched compatibility build when available.
+Open **Settings → Proton version**. **Automatic (Armada default)** first looks for an executable `compatibilitytools.d/armada-proton/proton` in your Steam directory. Armada Proton can run without **Steam Linux Runtime 4 (ARM64)**. If Armada Proton is unavailable, Automatic tries the system ARM64 Proton. With **Steam Linux Runtime 4 (ARM64)** installed, Automatic then tries other Steam ARM64 builds, starting with the patched compatibility build when available.
 
 Confirm a build to save it for future launches. If the saved version becomes unavailable, select **Proton version** on the error screen to choose an installed build or return to **Automatic (Armada default)**. On the error screen, select **Try again**.
 

@@ -189,7 +189,7 @@ fn prefers_armada_store_proton_with_or_without_the_arm64_runner() {
 }
 
 #[test]
-fn missing_proton_without_a_fallback_points_to_the_armada_store() {
+fn missing_proton_without_a_fallback_points_to_the_launcher() {
     let fixture = Fixture::new();
     let home = fixture.path();
     let system = home.join("system tools");
@@ -199,7 +199,7 @@ fn missing_proton_without_a_fallback_points_to_the_armada_store() {
     assert!(installed.needs_armada_proton(None));
     assert!(installed.directories().is_empty());
     let error = installed.runtime(None).unwrap_err();
-    assert!(error.contains("Decky → Armada Store → Compatibility Tools → Armada Proton"));
+    assert!(error.contains("Open the Respec launcher"));
 }
 
 #[test]

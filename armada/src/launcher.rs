@@ -1,6 +1,7 @@
 mod addons;
 mod artwork;
 mod lower;
+mod proton;
 mod session;
 mod view;
 
@@ -124,7 +125,7 @@ enum Action {
     Update,
     UpdateApp,
     SkipAppUpdate,
-    CheckProton,
+    InstallProton,
     ContinueWithProton,
     Retry,
     CancelSetup,
@@ -206,11 +207,24 @@ enum Message {
 }
 
 enum Page {
-    AppUpdate { request: Request, state: AppUpdate },
-    InstallProton { request: Request, fallback: bool },
+    AppUpdate {
+        request: Request,
+        state: AppUpdate,
+    },
+    InstallProton {
+        request: Request,
+        fallback: bool,
+        error: Option<String>,
+    },
+    InstallingProton {
+        request: Request,
+        job: proton::Install,
+    },
     Folder(String),
     Working,
-    Opening { show_startup_hint: bool },
+    Opening {
+        show_startup_hint: bool,
+    },
     Ready,
     Addons(addons::Manager),
     Settings(SettingsPage),
@@ -820,7 +834,12 @@ impl Launcher {
                 Task::none()
             }
             Message::Tick => {
-                let mut tasks = vec![self.poll_app_update(), self.poll_worker(), self.poll_art()];
+                let mut tasks = vec![
+                    self.poll_proton(),
+                    self.poll_app_update(),
+                    self.poll_worker(),
+                    self.poll_art(),
+                ];
                 if let Some(lower) = &mut self.lower
                     && let Err(error) = lower
                         .poll()
@@ -896,7 +915,10 @@ impl Launcher {
                     AppUpdate::Checking(_) | AppUpdate::Failed(_) => Some(Action::SkipAppUpdate),
                     _ => None,
                 },
-                Page::InstallProton { .. } => Some(Action::CheckProton),
+                Page::InstallProton { .. } => Some(Action::InstallProton),
+                Page::InstallingProton { ref job, .. } => {
+                    (!job.cancelling()).then_some(Action::CancelSetup)
+                }
                 Page::Folder(_) => Some(if self.region.is_some() {
                     Action::Install
                 } else {
@@ -927,6 +949,9 @@ impl Launcher {
             (Page::Addons(manager), None) => manager
                 .back_shortcut()
                 .map(|(input, label)| (Shortcut::Addon(input), label)),
+            (Page::InstallingProton { job, .. }, None) if !job.cancelling() => {
+                Some((Shortcut::CancelSetup, "Cancel"))
+            }
             (Page::Working, None) if !self.cancelled() => Some((Shortcut::CancelSetup, "Cancel")),
             (Page::AppUpdate { state, .. }, None) => match state {
                 AppUpdate::Installing(_) => None,
@@ -1066,13 +1091,13 @@ impl Launcher {
             Action::Update => self.begin_ready(Operation::Update),
             Action::UpdateApp => self.install_app_update(),
             Action::SkipAppUpdate => self.skip_app_update(),
-            Action::CheckProton | Action::ContinueWithProton => {
+            Action::InstallProton | Action::ContinueWithProton => {
                 let Page::InstallProton { request, .. } = &self.page else {
                     unreachable!("Proton startup actions require the install prompt");
                 };
                 let request = request.clone();
-                if action == Action::CheckProton {
-                    self.begin_startup(request)
+                if action == Action::InstallProton {
+                    self.install_proton(request)
                 } else {
                     self.begin(request)
                 }
@@ -1398,6 +1423,13 @@ impl Launcher {
     }
 
     fn close(&mut self) -> Task<Message> {
+        if let Page::InstallingProton { job, .. } = &mut self.page {
+            job.cancel();
+            self.focus = None;
+            self.checks.status = "Cancelling installation…".into();
+            self.checks.progress = None;
+            return Task::none();
+        }
         if let Page::Addons(manager) = &mut self.page
             && manager.busy()
         {
@@ -1525,18 +1557,62 @@ impl Launcher {
             .map_or_else(Task::none, |request| self.begin(request))
     }
 
-    fn begin_startup(&mut self, request: Request) -> Task<Message> {
+    fn missing_proton(&self) -> Option<ProtonInstallations> {
         let saved = Settings::proton_directory(&self.paths.settings());
-        if let Ok(installed) = ProtonInstallations::discover(&self.paths.home)
-            && installed.needs_armada_proton(saved.as_deref())
-        {
-            self.show(Page::InstallProton {
-                request,
-                fallback: !installed.directories().is_empty(),
-            });
-            return Task::none();
+        ProtonInstallations::discover(&self.paths.home)
+            .ok()
+            .filter(|installed| installed.needs_armada_proton(saved.as_deref()))
+    }
+
+    fn begin_startup(&mut self, request: Request) -> Task<Message> {
+        self.prompt_proton(request, None)
+    }
+
+    fn prompt_proton(&mut self, request: Request, error: Option<String>) -> Task<Message> {
+        let Some(installed) = self.missing_proton() else {
+            return self.begin(request);
+        };
+        self.show(Page::InstallProton {
+            request,
+            fallback: !installed.directories().is_empty(),
+            error,
+        });
+        Task::none()
+    }
+
+    fn install_proton(&mut self, request: Request) -> Task<Message> {
+        let Some(installed) = self.missing_proton() else {
+            return self.begin(request);
+        };
+        match proton::Install::start(self.paths.clone(), installed.steam()) {
+            Ok(job) => {
+                self.checks = Checks {
+                    status: "Checking the latest release…".into(),
+                    progress: None,
+                };
+                self.show(Page::InstallingProton { request, job });
+                Task::none()
+            }
+            Err(error) => self.prompt_proton(request, Some(error.to_string())),
         }
-        self.begin(request)
+    }
+
+    fn poll_proton(&mut self) -> Task<Message> {
+        let Page::InstallingProton { request, job } = &self.page else {
+            return Task::none();
+        };
+        let Some(result) = job.poll(&mut self.checks) else {
+            return Task::none();
+        };
+        let error =
+            if job.cancelling() {
+                None
+            } else {
+                Some(result.err().unwrap_or_else(|| {
+                    "Steam’s Armada Proton installation could not be found.".into()
+                }))
+            };
+        self.prompt_proton(request.clone(), error)
     }
 
     fn begin(&mut self, mut request: Request) -> Task<Message> {
@@ -2398,12 +2474,13 @@ mod tests {
         launcher.show(Page::InstallProton {
             request: Request::new(dir.path().join("custom game"), Operation::Check),
             fallback: false,
+            error: None,
         });
 
-        assert_eq!(launcher.focused_action(), Some(Action::CheckProton));
+        assert_eq!(launcher.focused_action(), Some(Action::InstallProton));
         assert_eq!(
             view::actions(&launcher),
-            [Action::CheckProton, Action::ExitLauncher]
+            [Action::InstallProton, Action::ExitLauncher]
         );
         let _ = launcher.activate(Action::ContinueWithProton);
         assert!(launcher.active.is_none());
@@ -2423,7 +2500,11 @@ mod tests {
             let root = dir.path().join("custom game");
             let mut request = Request::new(root.clone(), Operation::Check);
             request.missing_folder = Some(MISSING_SAVED_FOLDER);
-            launcher.show(Page::InstallProton { request, fallback });
+            launcher.show(Page::InstallProton {
+                request,
+                fallback,
+                error: None,
+            });
 
             if fallback {
                 assert_eq!(navigate(&mut launcher, &[Down]), Action::ContinueWithProton);
@@ -2454,6 +2535,73 @@ mod tests {
             }
             assert!(!profile.exists());
         }
+    }
+
+    #[test]
+    fn proton_install_cancels_retries_and_resumes_the_original_request() {
+        #[track_caller]
+        fn wait_for(launcher: &mut Launcher, done: impl Fn(&Launcher) -> bool) {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while !done(launcher) {
+                assert!(std::time::Instant::now() < deadline, "installer timed out");
+                let _ = launcher.poll_proton();
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut launcher = ready(dir.path());
+        let root = dir.path().join("custom game");
+        let steam = dir.path().join(".local/share/Steam");
+        let tools = steam.join("compatibilitytools.d");
+        fs::create_dir_all(&steam).unwrap();
+        let helper = dir.path().join("proton/install.py");
+        fs::create_dir_all(helper.parent().unwrap()).unwrap();
+        fs::write(&helper, "import time; print('download 42'); time.sleep(60)").unwrap();
+
+        let _ = launcher.begin_startup(Request::new(root.clone(), Operation::Check));
+        assert!(!tools.exists());
+        let _ = launcher.navigate(Accept);
+        wait_for(&mut launcher, |launcher| {
+            launcher.checks.progress == Some(0.42)
+        });
+        assert_eq!(launcher.focused_action(), Some(Action::CancelSetup));
+        let _ = launcher.navigate(Back);
+        wait_for(&mut launcher, |launcher| {
+            matches!(launcher.page, Page::InstallProton { error: None, .. })
+        });
+        assert!(tools.read_dir().unwrap().next().is_none());
+
+        fs::write(&helper, "raise SystemExit('Checksum mismatch')").unwrap();
+        let _ = launcher.navigate(Accept);
+        wait_for(
+            &mut launcher,
+            |launcher| matches!(&launcher.page, Page::InstallProton { error: Some(error), .. } if error == "Checksum mismatch"),
+        );
+        assert_eq!(launcher.focused_action(), Some(Action::InstallProton));
+        assert!(tools.read_dir().unwrap().next().is_none());
+
+        fs::write(
+            &helper,
+            r#"import sys, pathlib
+staging = pathlib.Path(sys.argv[2])
+assert staging.stat().st_mode & 0o077 == 0
+proton = pathlib.Path(sys.argv[1]) / 'compatibilitytools.d/armada-proton/proton'
+proton.parent.mkdir()
+proton.write_text('#!/bin/sh')
+proton.chmod(0o700)
+"#,
+        )
+        .unwrap();
+        let _ = launcher.navigate(Accept);
+        wait_for(&mut launcher, |launcher| launcher.active.is_some());
+        let active = launcher.active.as_ref().unwrap();
+        assert_eq!(active.request.root, root);
+        assert_eq!(tools.read_dir().unwrap().count(), 1);
+        while !matches!(
+            active.events.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Event::Done(_)
+        ) {}
     }
 
     #[test]

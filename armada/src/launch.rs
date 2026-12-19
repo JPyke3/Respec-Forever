@@ -203,8 +203,6 @@ pub struct Runtime {
 }
 
 const ARMADA_PROTON_DIRECTORY: &str = "compatibilitytools.d/armada-proton";
-pub(crate) const ARMADA_PROTON_STORE_ROUTE: &str =
-    "Decky → Armada Store → Compatibility Tools → Armada Proton";
 
 pub(crate) fn runtime_at(home: &Path, profile: &Path) -> Result<Runtime, String> {
     ProtonInstallations::discover(home)?.runtime(Settings::proton_directory(profile).as_deref())
@@ -234,9 +232,7 @@ impl ProtonInstallations {
         let steam = [home.join(".local/share/Steam"), home.join(".steam/steam")]
             .into_iter()
             .find(|directory| directory.is_dir())
-            .ok_or_else(|| {
-                tr("Open Steam on Armada once so it can set up its runtime.").to_owned()
-            })?;
+            .ok_or_else(|| tr("Open Steam once so it can set up its runtime.").to_owned())?;
         let common = steam.join("steamapps/common");
         let runner = common.join("SteamLinuxRuntime_4-arm64/run");
         let container = executable(&runner).then_some(runner);
@@ -281,6 +277,10 @@ impl ProtonInstallations {
         })
     }
 
+    pub(crate) fn steam(&self) -> &Path {
+        &self.steam
+    }
+
     pub(crate) fn has_override(&self) -> bool {
         self.override_dir.is_some()
     }
@@ -321,10 +321,8 @@ impl ProtonInstallations {
             .first()
             .map(PathBuf::as_path)
             .ok_or_else(|| {
-                tr_format(
-                    "No ARM64 Proton found. Install Armada Proton from {store}.",
-                    &[("store", &tr(ARMADA_PROTON_STORE_ROUTE))],
-                )
+                tr("No ARM64 Proton found. Open the Respec launcher to install Armada Proton.")
+                    .into()
             })
     }
 
