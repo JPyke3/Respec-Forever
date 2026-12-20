@@ -1,10 +1,10 @@
 # Read the companion dashboard
 
-The companion shows a dim Respec logo on black before game data arrives. The dashboard and its rooms update as the WoW add-ons write `Logs/General.log`.
+The companion shows a dim Respec logo on black before game data arrives. The dashboard and its rooms update as the WoW add-ons write `Logs/General.log`. A sign-in line with `legalRequired="true"` replaces the logo with **Blizzard needs you to accept an updated agreement** until a character enters the world; see [sign-in](sign-in.md).
 
 ## Sub-features
 
-- `dashboard-wait` checks that navigation leaves the logo unchanged.
+- `dashboard-wait` checks that navigation leaves the logo unchanged. An updated-agreement sign-in line replaces the logo with the agreement hint until the world arrives.
 - `dashboard-world` keeps a full-width map when party, chat and quest records arrive.
 - `dashboard-rooms` opens rooms from the Start ring and Calendar from the map header.
 - `dashboard-logout` clears the world view when the log reports logout.

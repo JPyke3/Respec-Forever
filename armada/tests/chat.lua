@@ -204,4 +204,15 @@ assert(last.ok and #posts == 6 and posts[6][1] == "Hi!" and posts[6][2] == "GUIL
 check(20)
 ops.chcmd(9)
 assert(last.ok and #posts == 7 and posts[7][1] == "Hi!" and posts[7][2] == "YELL" and posts[7][3] == nil)
+ERR_CHAT_PLAYER_NOT_FOUND_S = "No player named %s is currently playing."
+WowCompanion.notFound.pat = "^No player named (.+) is currently playing%.$"
+C_ChatInfo.SendChatMessage = function(body, channel, _, target)
+    posts[#posts + 1] = { body, channel, target }
+end
+local sent = WowCompanion.notFound.sent
+sent("Scout")
+assert(WowCompanion.notFound.bounce("No player named Scout is currently playing."))
+assert(not WowCompanion.notFound.bounce("No player named Scout is currently playing."))
+sent("Scout")
+assert(not WowCompanion.notFound.bounce("No player named Other is currently playing."))
 print("Chat add-on guarded and legacy synthetic sends passed")

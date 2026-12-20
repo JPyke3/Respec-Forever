@@ -84,7 +84,6 @@ pub(crate) static QUESTIEDB: Package = Package {
 pub(super) const POLESTAR_LEGACY: &[&str] = &[
     "Polestar",
     "Polestar_Nav",
-    "Polestar_Arcade",
     "Polestar_Codex",
     "Polestar_FreeMode",
     "Polestar_Guides",

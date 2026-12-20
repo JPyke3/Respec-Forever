@@ -29,6 +29,23 @@ use crate::terrain_view::{self, TerrainView};
 use crate::world::{LogObservation, WorldLog};
 use crate::{rooms, skin};
 
+fn agreement_wait() -> Element<'static, Message> {
+    container(
+        column![
+            text(tr("Blizzard needs you to accept an updated agreement")).size(22),
+            text(tr(
+                "Accept it in the Battle.net app or at battle.net, then restart the game"
+            ))
+            .size(14),
+        ]
+        .spacing(12)
+        .align_x(iced::Alignment::Center),
+    )
+    .center(Fill)
+    .style(|_| container::Style::default().background(Color::BLACK))
+    .into()
+}
+
 mod bottom;
 mod combat_overlay;
 pub(crate) mod controller;
@@ -2050,6 +2067,7 @@ impl Companion {
                                 && bottom.preferences().app_wings
                                 && secondary,
                         }),
+                    self.controller.display().glyphs.addon_code(),
                 );
             }
             if self.page == Page::Room(BUFFS) || self.single.sheet == single::Sheet::AuraDetail {
@@ -3428,7 +3446,11 @@ impl Companion {
     fn view(&self, id: window::Id) -> Element<'_, Message> {
         if !self.log.world.in_world {
             return if id == self.window && self.display != Display::Single {
-                skin::idle_logo()
+                if self.log.agreement {
+                    agreement_wait()
+                } else {
+                    skin::idle_logo()
+                }
             } else {
                 Space::new(Fill, Fill).into()
             };

@@ -139,6 +139,7 @@ pub(super) struct Feed {
     last: u64,
     pending: Option<Submission>,
     result: Option<Result<(Channel, String), &'static str>>,
+    bounce: bool,
 }
 
 impl Feed {
@@ -146,7 +147,7 @@ impl Feed {
         if let Some(s) = self.pending.take() {
             s.cancelled.store(true, Ordering::Release);
             self.result = Some(Err(if matches!(s.phase, Phase::Sent) {
-                "Send unconfirmed. Check WoW before trying again."
+                "Not sent: No answer from the game. Try Send again."
             } else {
                 "Send cancelled. Check your draft and channel."
             }));
@@ -162,6 +163,13 @@ impl Feed {
     }
 
     pub(super) fn observe(&mut self, doc: &Map<String, Value>, stamp: SystemTime) {
+        if doc.get("type").and_then(Value::as_str) == Some("chatt")
+            && doc.get("v").is_some_and(|v| v == "chat43")
+            && doc.get("op").and_then(Value::as_str) == Some("bounce")
+        {
+            self.bounce = true;
+            return;
+        }
         match doc.get("type").and_then(Value::as_str) {
             Some("chat") => {
                 let session = doc
@@ -317,6 +325,10 @@ impl InputControls {
 
     pub(crate) fn take_chat_result(&mut self) -> Option<Result<(Channel, String), &'static str>> {
         self.state.book.chat.result.take()
+    }
+
+    pub(crate) fn take_chat_bounce(&mut self) -> bool {
+        std::mem::take(&mut self.state.book.chat.bounce)
     }
 
     pub(crate) fn submit_chat(

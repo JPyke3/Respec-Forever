@@ -177,6 +177,13 @@ impl Tabs {
     }
 
     pub fn shows(&self, tab: &Tab, line: &Value) -> bool {
+        if line["bounce"].as_bool() == Some(true) {
+            return match tab {
+                None => true,
+                Some(Channel::Whisper(_)) => true,
+                Some(_) => false,
+            };
+        }
         if let Some(channel) = tab {
             return channel.matches_line(line);
         }
