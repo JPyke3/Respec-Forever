@@ -1618,6 +1618,7 @@ OV.tg.atlasOf = function()
     -- the Nintendo glyphs (swap) the white Rev_Y, the plain layout the lettered Ltr_Y
     local db = _G.WowCompanionSpellsDB
     local plain = type(db) == "table" and db.padLayout == "plain"
+    if type(WC.padGlyphsPlain) == "function" then plain = WC.padGlyphsPlain() end       -- issue 699: the glyph setting's own
     return plain and "Gamepad_Ltr_Y_64" or "Gamepad_Rev_Y_64"
 end
 -- m155: under Hub's target bar (its uf22 layer: MEDIUM, level 40), the size Hub's (0.85 of the bar's glyph), else OV.tg.SIZE UI units
@@ -4504,6 +4505,24 @@ R.preview = function()
     return R.PV_OUT[p.c]
 end
 R.pvCode = function() R.preview(); return R.pv and R.pv.c or 0 end     -- (the code shown or hidden by the layout editor; 0 = none)
+-- issue 699 (upstream 28a7b41c): the glyph set the companion sent (after Book's code 33, WowCompanionSpellsDB.padGlyphs):
+-- 0 Nintendo, 1 Xbox, 2 PlayStation, -1 none yet (follow the layout). Column 13 clears it (this fork's Automatic).
+function R.glyphSet()
+    local db = _G.WowCompanionSpellsDB
+    local g = type(db) == "table" and db.padGlyphs
+    return g == "rev" and 0 or g == "ltr" and 1 or g == "shp" and 2 or -1
+end
+function R.glyphSetTo(code)
+    if code == -1 then
+        if type(_G.WowCompanionSpellsDB) == "table" then _G.WowCompanionSpellsDB.padGlyphs = nil end
+        return true
+    end
+    local v = ({ [0] = "rev", [1] = "ltr", [2] = "shp" })[code]
+    if not v then return false end
+    if type(_G.WowCompanionSpellsDB) ~= "table" then _G.WowCompanionSpellsDB = {} end
+    _G.WowCompanionSpellsDB.padGlyphs = v
+    return true
+end
 -- m199 SINGLE SCREEN MODE (the user, 2026-11-25: "a single screen mode where the game shifts to the top screen when a button is pushed. We
 -- need to rebuild all of our menus and features to work on the top screen when single screen mode is selected"): the app runs DS
 -- Forever on the TOP screen, over the game, and no bottom screen carries the cast bar or the band. The app tells the MODE by Book b86's
@@ -4679,6 +4698,7 @@ dpadState = function()
              mu = R.menuUp() and 1 or 0,                                          -- m215: the Wings faded out for an app menu (in memory only)
              cn = R.cdn.on and 1 or 0,                                            -- m221: the cooldown numbers (the app's, in memory only)
              aw = R.appWingsOn() and 1 or 0,                                      -- m224: the app draws the top Wings (a lease, in memory only)
+             gs = R.glyphSet(),                                                   -- issue 699: the Button glyphs the companion sent (-1 none yet)
              aside = (want == true and R.aside) or nil, undone = type(z) == "table" and #z.undone > 0 and z.undone or nil }
 end
 
@@ -6684,6 +6704,7 @@ WC.padMap = {
     cdNumbersOn = function() return R.cdn.on == true end,               -- m221: the switch as held now
     appWings = function(on) return R.appWings(on) end,                  -- m224: Book b99's fourth-page code 33 and its value
     appWingsOn = function() return R.appWingsOn() end,                  -- m224: the app's top Wings held now (ActionBar nbar45 reads it)
+    glyphSetTo = function(code) return R.glyphSetTo(code) end,           -- issue 699: the Button glyphs after Book's code 33 (10 + code; 13 clears)
     SS_TTL = R.SS_TTL,
     zlClean = function() return zlClean() end,
     -- m45: the m23 class starter "suggestion" is gone (the user: remove it): nothing is ever suggested; empty means empty
@@ -6903,6 +6924,82 @@ WC.padMap = {
     end,
 }
 
+-- m248 THE STALE ATTACK SWITCH LETS GO (upstream 5ed5f37e / 738319c4, issue 719). The switch's out-of-combat inputs
+-- (face.aa from PLAYER_ENTER_COMBAT, face.ar from START_AUTOREPEAT_SPELL) were cleared ONLY by their own end
+-- events or a loading screen; when the game never said the attack had stopped, "wc-pre" stayed on out of combat.
+-- OUT OF COMBAT ONLY, at PLAYER_REGEN_ENABLED (+0.5 s), PLAYER_TARGET_CHANGED, LOOT_READY and once a second while
+-- face.aa or face.ar is on: face.aa goes when Auto Attack (6603) is not current, face.ar when no known auto-repeat
+-- spell is running, and both go after 2 s with no living attackable target. READ ONLY.
+R.AA_GONE = 2
+R.AR_IDS = { 75, 5019, 3018, 2764, 2480, 7918, 7919 }
+R.aaCur = function()
+    local v = TB(function() return C_Spell.IsCurrentSpell(6603) end)
+    if v == nil then v = TB(function() return IsCurrentSpell(6603) end) end
+    return v
+end
+R.arCur = function()
+    local asked = false
+    for _, id in ipairs(R.AR_IDS) do
+        local known = TB(function() return IsPlayerSpell(id) end)
+        if known == nil then known = TB(function() return IsSpellKnown(id) end) end
+        if known then
+            local v = TB(function() return C_Spell.IsAutoRepeatSpell(id) end)
+            if v == nil then
+                local n = TS(function() return GetSpellInfo(id) end)
+                v = n and TB(function() return IsAutoRepeatSpell(n) end)
+            end
+            if v == true then return true end
+            if v == false then asked = true end
+        end
+    end
+    if asked then return false end
+    return nil
+end
+R.aaFoe = function()
+    local ex = TB(function() return UnitExists("target") end)
+    if ex == false then return false end
+    if ex == nil then return nil end
+    if TB(function() return UnitIsDeadOrGhost("target") end) == true then return false end
+    return TB(function() return UnitCanAttack("player", "target") end)
+end
+R.aaCheck = function(why)
+    if not (face.aa or face.ar) or inCombat() then R.aaGone = nil; return false end
+    local now = GetTime()
+    if R.aaFoe() == false then R.aaGone = R.aaGone or now else R.aaGone = nil end
+    local stale = R.aaGone ~= nil and now - R.aaGone >= R.AA_GONE
+    local aa, ar = face.aa, face.ar
+    if aa and (stale or R.aaCur() == false) then aa = false end
+    if ar and (stale or R.arCur() == false) then ar = false end
+    if aa == face.aa and ar == face.ar then return false end
+    local trig = (face.aa and not aa) and "attack-stale" or "repeat-stale"
+    face.aa, face.ar = aa, ar
+    if not (aa or ar) then R.aaGone = nil end
+    R.aaCleared = (R.aaCleared or 0) + 1; R.aaWhy = (why or "?") .. (stale and " no-foe" or " game")
+    if not (face.aa or face.ar or face.fight) then face.given = false; face.givenSet = true end
+    local ok, changed = pcall(faceUpdate, trig)
+    if ok and changed then pcall(emit, true); WC.push() end
+    soon()
+    return true
+end
+R.aaKick = function(d, why)
+    if not (face.aa or face.ar) then return end
+    local at = GetTime() + d
+    if R.aaAt and R.aaAt <= at then return end
+    R.aaAt = at
+    C_Timer.After(d, function()
+        if R.aaAt ~= at then return end
+        R.aaAt = nil
+        pcall(R.aaCheck, why)
+        if (face.aa or face.ar) and not inCombat() then R.aaKick(1, "tick") end
+    end)
+end
+R.aaF = CreateFrame("Frame")
+for _, e in ipairs({ "PLAYER_REGEN_ENABLED", "PLAYER_TARGET_CHANGED", "LOOT_READY" }) do pcall(function() R.aaF:RegisterEvent(e) end) end
+R.aaF:SetScript("OnEvent", function(_, e)
+    if not (face.aa or face.ar) then return end
+    pcall(R.aaKick, e == "PLAYER_REGEN_ENABLED" and 0.5 or 0.2, e == "PLAYER_REGEN_ENABLED" and "fight-end" or e == "LOOT_READY" and "loot" or "target")
+end)
+
 -- ---------------------------------------------------------------- events
 
 local f = CreateFrame("Frame")
@@ -6940,9 +7037,9 @@ f:SetScript("OnEvent", function(_, e, a1, a2)
         face.fight = false; trig = "fight-end"
         pcall(routerState, "idle")
         pcall(routerBind, "fight-end")
-    elseif e == "PLAYER_ENTER_COMBAT" then if not face.aa then face.given = false; face.givenSet = true end; face.aa = true; trig = "attack"   -- a NEW start
+    elseif e == "PLAYER_ENTER_COMBAT" then if not face.aa then face.given = false; face.givenSet = true end; face.aa = true; trig = "attack"; R.aaGone = nil; pcall(R.aaKick, 1, "tick")   -- a NEW start (m248: checked out of combat)
     elseif e == "PLAYER_LEAVE_COMBAT" then face.aa = false; trig = "attack-end"
-    elseif e == "START_AUTOREPEAT_SPELL" then if not face.ar then face.given = false; face.givenSet = true end; face.ar = true; trig = "repeat"
+    elseif e == "START_AUTOREPEAT_SPELL" then if not face.ar then face.given = false; face.givenSet = true end; face.ar = true; trig = "repeat"; R.aaGone = nil; pcall(R.aaKick, 1, "tick")
     elseif e == "STOP_AUTOREPEAT_SPELL" then face.ar = false; trig = "repeat-end"
     end
     if trig and not (face.aa or face.ar or face.fight) then face.given = false; face.givenSet = true end   -- all over: nothing stays given back

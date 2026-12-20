@@ -262,7 +262,13 @@ impl State {
         }
     }
 
-    pub(crate) fn sync(&mut self, controls: Option<&mut InputControls>) {
+    pub(crate) fn sync(&mut self, mut controls: Option<&mut InputControls>) {
+        if let Some(controls) = controls.as_deref_mut()
+            && controls.take_chat_bounce()
+        {
+            self.status = "Not delivered: that player isn't online";
+            self.refresh_lines();
+        }
         if let Some(result) = controls.and_then(InputControls::take_chat_result)
             && let Some(submission) = self.submission.take()
         {

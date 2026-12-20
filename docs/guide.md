@@ -103,7 +103,7 @@ Turning enhancements on restores the bundled add-ons and enables their game log.
 
 ### Game files and logs
 
-If FUSE cannot mount the AppImage, run `APPIMAGE_EXTRACT_AND_RUN=1 ./Respec-Forever-aarch64.AppImage`. The default download and Wine prefix are under `~/.local/share/ds-forever-armada/`. Proton output goes to `~/.local/state/ds-forever-armada/session.log`.
+If FUSE cannot mount the AppImage, run `APPIMAGE_EXTRACT_AND_RUN=1 ./Respec-Forever-aarch64.AppImage`. The default download and Wine prefix are under `~/.local/share/ds-forever-armada/`. Proton output goes to `~/.local/state/ds-forever-armada/session.log`. If Proton exits before WoW stays open, the launcher error includes the last lines of that log.
 
 Set `DSF_RECLAIM_LOG_PADDING=1` when starting the launcher to free disk blocks used by consumed add-on padding in `Logs/General.log`. This opt-in applies to the companion started by the launcher for a Respec-managed WoW Forever installation. The log keeps its logical size and the latest 8 MiB. Reclaimed padding reads back as zero bytes. Keep the option off if you rotate or edit the log while playing. Linux cannot make the identity and content checks atomic with hole punching. Reclamation stops if the log changes identity or the filesystem refuses the operation.
 

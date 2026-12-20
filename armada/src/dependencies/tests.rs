@@ -529,6 +529,7 @@ fn polestar_upgrades_the_legacy_layout_and_backs_up_all_old_folders() {
     let (old_version, old_folders) = package.legacy_layout().unwrap();
     let active = flavor.join("Interface/AddOns");
     owned_folders(&active, package, old_folders, old_version);
+    owned_folders(&active, package, &["Polestar_Arcade"], old_version);
     let archive_version = toc(package.version);
     let names: Vec<_> = package
         .folders
@@ -596,7 +597,7 @@ fn polestar_upgrades_the_legacy_layout_and_backs_up_all_old_folders() {
         )
         .unwrap()
     );
-    assert!(!active.join("Polestar_Arcade").exists());
+    assert!(active.join("Polestar_Arcade").is_dir());
     assert!(active.join("Polestar_GroundTrail").is_dir());
     assert!(active.join("Unrelated/foreign.lua").is_file());
     assert_eq!(
@@ -615,6 +616,7 @@ fn polestar_upgrades_the_legacy_layout_and_backs_up_all_old_folders() {
         .unwrap()
         .path();
     assert!(old_folders.iter().all(|name| backup.join(name).is_dir()));
+    assert!(!backup.join("Polestar_Arcade").exists());
     assert!(
         !publish_update(
             flavor, package, &candidate, &installed, &version, &stage, &cancel
