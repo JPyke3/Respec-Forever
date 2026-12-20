@@ -684,7 +684,8 @@ pub(crate) fn update_dependencies(
         return Ok(());
     }
     progress(tr("Checking for add-on updates…"));
-    let releases = check_releases(installed, cancel);
+    let mut releases = check_releases(installed, cancel);
+    releases.sort_by_key(|(_, release)| release.download.size);
     let deadline = Instant::now() + Duration::from_secs(120);
     for (package, release) in releases {
         check_cancel(cancel)?;

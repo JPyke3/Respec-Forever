@@ -61,7 +61,7 @@ When you press **Play**, Respec checks the WoW Forever add-ons you installed thr
 
 Respec checks GitHub for stable releases of Polestar, Spoken, Manners, Loot Sparkles, Smart Graphics, and LevelSmith. Each installed Spoken audio pack has its own update setting. QuestTrail updates when Respec ships a newer catalog version.
 
-Automatic downloads share a two-minute window on each launch. Some audio packs exceed 1 GB. If a download times out, Respec keeps your copy and tries again the next time you play. Respec leaves manual installs, imported ZIPs, and incomplete packages alone.
+Respec downloads smaller updates first. All automatic downloads share a two-minute window on each launch. Some audio packs exceed 1 GB. If a download times out, Respec keeps your copy and tries again the next time you play. Respec leaves manual installs, imported ZIPs, and incomplete packages alone.
 
 Respec checks each download’s size, SHA-256 checksum, and add-on folders before it replaces your copy. It keeps the previous version in a hidden backup folder under `Interface/AddOns`. If the check or download fails, you can still play with your installed version.
 
