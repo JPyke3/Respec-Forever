@@ -398,6 +398,15 @@ pub(super) fn setup(
             preparation.enhancements,
         )?;
         if game.product == "wowf" {
+            if let Err(error) = crate::dependencies::update_dependencies(
+                game.flavor(),
+                &paths.config.join("addon-options.json"),
+                cancel,
+                &progress,
+            ) {
+                check_cancelled()?;
+                eprintln!("Add-on updates could not be checked. {error}");
+            }
             if let Err(error) = crate::dependencies::install_dependencies(
                 game.flavor(),
                 settings.polestar,

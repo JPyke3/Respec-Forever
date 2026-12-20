@@ -1,4 +1,3 @@
-use std::cmp::Ordering;
 use std::io::Write;
 use std::os::unix::fs::symlink;
 
@@ -186,7 +185,7 @@ fn archive_boundaries_reject_unsafe_names_types_and_limits() {
 }
 
 #[test]
-fn catalog_pins_match_upstream_1050() {
+fn catalog_pins_match_verified_archives() {
     assert_eq!(MANNERS.version, "1.15.25");
     assert_eq!(MANNERS.size, 20_661_874);
     assert_eq!(
@@ -224,21 +223,43 @@ fn catalog_pins_match_upstream_1050() {
         "https://github.com/tsnider92/LevelSmith/releases/download/1.13.0/LevelSmith-DSForever-1.13.0.zip"
     );
 
-    assert_eq!(QUESTTRAIL.version, "3.2.1");
-    assert_eq!(QUESTTRAIL.folders, &["QuestTrail"][..]);
-    assert_eq!(QUESTTRAIL.size, 7_656_314);
+    assert_eq!(QUESTTRAIL.version, "4.9.1");
+    assert_eq!(QUESTTRAIL.folders.len(), 11);
+    assert_eq!(QUESTTRAIL.size, 21_336_616);
     assert_eq!(
         QUESTTRAIL.sha256,
-        "3e1c72b7a159d2d895d8bee46c059d49c02fe0d54e3098b4abe5342fd98ad8b2"
+        "03115f243d096407c8df10d4534d216f082346d4450b73cec7636d4583aab5b7"
     );
     assert_eq!(
         QUESTTRAIL.url,
-        "https://mediafilez.forgecdn.net/files/9234/965/QuestTrail-3.2.1.zip"
+        "https://edge.forgecdn.net/files/10205/341/QuestTrail-4.9.1.zip"
     );
 
     assert!(std::ptr::eq(PACKAGES[5], &LEVELSMITH));
     assert!(std::ptr::eq(PACKAGES[6], &QUESTTRAIL));
     assert_eq!(PACKAGES.len(), 7);
+}
+
+#[test]
+fn spoken_updates_use_the_matching_track_for_each_installed_pack() {
+    let releases = serde_json::json!([
+        {"tag_name":"manager/v99.0.0","draft":false,"prerelease":false,"assets":[]},
+        {"tag_name":"spoken/v3.15.0","draft":false,"prerelease":false,"assets":[
+            {"name":"Spoken-3.15.0.zip","size":72663339,"digest":format!("sha256:{}", "ab".repeat(32))}
+        ]},
+        {"tag_name":"places-audio/v2.2.0","draft":false,"prerelease":false,"assets":[
+            {"name":"SpokenPlacesAudio-2.2.0.zip","size":12345678,"digest":format!("sha256:{}", "cd".repeat(32))}
+        ]}
+    ]);
+    let spoken = pick_release(&SPOKEN, &Version::parse("3.13.2").unwrap(), &releases).unwrap();
+    assert_eq!(
+        spoken.download.url,
+        "https://github.com/rusty-key/spoken-wow/releases/download/spoken/v3.15.0/Spoken-3.15.0.zip"
+    );
+    let installed = Version::parse("2.1.0").unwrap();
+    let places = pick_release(&catalog::SPOKEN_PLACES, &installed, &releases).unwrap();
+    assert_eq!(places.version, "2.2.0");
+    assert!(pick_release(&catalog::SPOKEN_BOSSES, &installed, &releases).is_none());
 }
 
 #[test]
@@ -310,20 +331,20 @@ fn backup_cap_keeps_newest_two_per_addon_and_leaves_young_and_unmanaged_alone() 
 }
 
 #[test]
-fn version_order_is_numeric_and_prereleases_rank_below_plain() {
-    assert_eq!(version_compare("1.10", "1.2"), Ordering::Greater);
-    assert_eq!(version_compare("1.2.0", "1.2"), Ordering::Equal);
-    assert_eq!(version_compare("1.2.0-beta.1", "1.2.0"), Ordering::Less);
-    assert_eq!(
-        version_compare("1.2.0-rc.2", "1.2.0-beta.9"),
-        Ordering::Greater
-    );
+fn versions_compare_numeric_components_and_require_plain_numbers() {
+    assert!(Version::parse("1.10").unwrap() > Version::parse("1.2").unwrap());
+    assert_eq!(Version::parse("v1.2.0"), Version::parse("1.2"));
+    for malformed in ["v", "1..2", "1.2.", "1.2.0-beta.1", "18446744073709551616"] {
+        assert!(Version::parse(malformed).is_none());
+    }
 }
 
 #[test]
 fn update_check_picks_the_newest_plain_release_on_the_package_track() {
     let digest = format!("sha256:{}", "ab".repeat(32));
     let releases = serde_json::json!([
+        {"tag_name": 100},
+        {"draft": false, "prerelease": false, "tag_name": "other/v9.0", "assets": []},
         {
             "draft": false,
             "prerelease": false,
@@ -353,12 +374,236 @@ fn update_check_picks_the_newest_plain_release_on_the_package_track() {
             }]
         }
     ]);
-    let release = pick_release(&MANNERS, &releases).unwrap();
+    let installed = Version::parse("v1.15.9").unwrap();
+    let release = pick_release(&MANNERS, &installed, &releases).unwrap();
     assert_eq!(release.version, "1.15.26");
     assert_eq!(
-        release.notice(&MANNERS),
-        "A newer version is out: Manners 1.15.26 (you have 1.15.25)."
+        release.download.url,
+        "https://github.com/fpsacha/Manners/releases/download/v1.15.26/Manners-v1.15.26.zip"
     );
+    assert_eq!(release.download.size, MANNERS.size + 1_000);
+    assert_eq!(release.download.sha256, "ab".repeat(32));
+    assert_eq!(
+        release.notice(&MANNERS, "v1.15.9"),
+        "A newer version is out: Manners 1.15.26 (you have v1.15.9)."
+    );
+    assert!(pick_release(&MANNERS, &Version::parse("1.16").unwrap(), &releases).is_none());
+    assert_eq!(
+        pick_release(
+            &MANNERS,
+            &installed,
+            &serde_json::json!([releases[2].clone()])
+        )
+        .unwrap()
+        .version,
+        MANNERS.version
+    );
+}
+
+fn owned_folders(directory: &Path, package: &Package, folders: &[&str], version: &str) {
+    for &name in folders {
+        let folder = directory.join(name);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join(".dsf-addon-owner"), package.owner()).unwrap();
+        fs::write(folder.join(format!("{name}.toc")), toc(version)).unwrap();
+    }
+}
+
+fn toc(version: &str) -> String {
+    format!("## Interface: 16001\n## Version: {version}\n")
+}
+
+#[test]
+fn automatic_updates_skip_incomplete_external_ambiguous_parked_and_disabled_sets() {
+    let temp = tempfile::tempdir().unwrap();
+    let game = game(temp.path());
+    let flavor = game.flavor();
+    let active = flavor.join("Interface/AddOns");
+    let package = &LEVELSMITH;
+    let eligible = || {
+        Inventory::read(&game)
+            .unwrap()
+            .update_version(package)
+            .is_some()
+    };
+    owned_folders(&active, package, &package.folders[..1], "v1.3");
+    assert!(!eligible());
+    owned_folders(&active, package, &package.folders[1..], "1.2");
+    assert!(!eligible());
+    owned_folders(&active, package, &package.folders[1..], "1.3");
+    assert!(eligible());
+    let secondary = active.join(package.folders[1]);
+    fs::write(secondary.join(".dsf-addon-owner"), IMPORT_OWNER).unwrap();
+    assert!(!eligible());
+    fs::write(secondary.join(".dsf-addon-owner"), package.owner()).unwrap();
+    let duplicate = active.join(package.folders[1].to_ascii_lowercase());
+    symlink(&secondary, &duplicate).unwrap();
+    assert!(!eligible());
+    fs::remove_file(duplicate).unwrap();
+    let parked = flavor.join("Interface/.dsf-disabled-addons");
+    owned_folders(&parked, package, &package.folders[1..], "1.3");
+    assert!(!eligible());
+    fs::remove_dir_all(parked).unwrap();
+    assert!(eligible());
+    let path = temp.path().join("addon-options.json");
+    let mut options = Options::default();
+    let automatic = package.update_option().unwrap();
+    assert!(options.get(package, automatic));
+    options.set(package, automatic, false);
+    options.write(&path).unwrap();
+    update_dependencies(flavor, &path, &AtomicBool::new(false), &|_| {
+        panic!("an opted-out install must not start a Play-time update check");
+    })
+    .unwrap();
+    assert_eq!(
+        Inventory::read(&game).unwrap().version(package),
+        Some("v1.3")
+    );
+}
+
+#[test]
+fn polestar_upgrades_the_legacy_layout_and_backs_up_all_old_folders() {
+    let temp = tempfile::tempdir().unwrap();
+    let game = game(temp.path());
+    let flavor = game.flavor();
+    let package = &POLESTAR;
+    let (old_version, old_folders) = package.legacy_layout().unwrap();
+    let active = flavor.join("Interface/AddOns");
+    owned_folders(&active, package, old_folders, old_version);
+    let archive_version = toc(package.version);
+    let names: Vec<_> = package
+        .folders
+        .iter()
+        .map(|name| format!("{name}/{name}.toc"))
+        .collect();
+    let mut files: Vec<_> = names
+        .iter()
+        .map(|name| (name.as_str(), archive_version.as_str()))
+        .collect();
+    let candidate = Release {
+        version: package.version.into(),
+        number: Version::parse(package.version).unwrap(),
+        download: package.into(),
+    };
+    let cancel = AtomicBool::new(false);
+    let directory = Directory::open(flavor, false).unwrap();
+    let installed = Installed::read(package, &directory, &directory.index().unwrap());
+    let version = installed.update_version(package, &directory).unwrap();
+    let stage = directory.stage().unwrap();
+    let zip = stage.path().join("download.zip");
+    files.push(("Foreign/Foreign.toc", &archive_version));
+    archive(&zip, &files);
+    assert!(
+        unpack(
+            package,
+            fs::metadata(&zip).unwrap().len(),
+            stage.path(),
+            Some(&candidate.number),
+            &cancel
+        )
+        .is_err()
+    );
+    drop(stage);
+    files.pop();
+    let stage = Directory::open(flavor, false).unwrap().stage().unwrap();
+    let zip = stage.path().join("download.zip");
+    archive(&zip, &files);
+    unpack(
+        package,
+        fs::metadata(&zip).unwrap().len(),
+        stage.path(),
+        Some(&candidate.number),
+        &cancel,
+    )
+    .unwrap();
+    let arrival = active.join("polestar_groundtrail");
+    fs::create_dir(&arrival).unwrap();
+    fs::write(arrival.join("foreign.lua"), "keep").unwrap();
+    assert!(
+        !publish_update(
+            flavor, package, &candidate, &installed, &version, &stage, &cancel
+        )
+        .unwrap()
+    );
+    assert!(active.join("Polestar_Arcade").is_dir());
+    assert_eq!(
+        fs::read_to_string(arrival.join("foreign.lua")).unwrap(),
+        "keep"
+    );
+    fs::rename(&arrival, active.join("Unrelated")).unwrap();
+    assert!(
+        publish_update(
+            flavor, package, &candidate, &installed, &version, &stage, &cancel
+        )
+        .unwrap()
+    );
+    assert!(!active.join("Polestar_Arcade").exists());
+    assert!(active.join("Polestar_GroundTrail").is_dir());
+    assert!(active.join("Unrelated/foreign.lua").is_file());
+    assert_eq!(
+        Inventory::read(&game).unwrap().version(package),
+        Some(package.version)
+    );
+    let backup = fs::read_dir(&active)
+        .unwrap()
+        .flatten()
+        .find(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".dsf-backup-Polestar-")
+        })
+        .unwrap()
+        .path();
+    assert!(old_folders.iter().all(|name| backup.join(name).is_dir()));
+    assert!(
+        !publish_update(
+            flavor, package, &candidate, &installed, &version, &stage, &cancel
+        )
+        .unwrap()
+    );
+}
+
+#[test]
+fn replacement_rolls_back_the_full_old_set_when_publication_fails_midway() {
+    let temp = tempfile::tempdir().unwrap();
+    let game = game(temp.path());
+    let flavor = game.flavor();
+    let active = flavor.join("Interface/AddOns");
+    let package = &LEVELSMITH;
+    owned_folders(&active, package, package.folders, "1.3");
+    let directory = Directory::open(flavor, false).unwrap();
+    let installed = Installed::read(package, &directory, &directory.index().unwrap());
+    let stage = directory.stage().unwrap();
+    let directory = stage.current(flavor).unwrap();
+    directory.lock().unwrap();
+    let primary = stage.path().join("parent");
+    let second = primary.join("nested");
+    fs::create_dir_all(&second).unwrap();
+    let folders = [
+        (package.folders[0].into(), primary),
+        (package.folders[1].into(), second),
+    ];
+    assert!(
+        stage
+            .replace(
+                &directory,
+                package.folders[0],
+                &folders,
+                &package.owner(),
+                &installed.owned
+            )
+            .is_err()
+    );
+    let inventory = Inventory::read(&game).unwrap();
+    assert_eq!(inventory.version(package), Some("1.3"));
+    assert_eq!(inventory.package(package), PackageState::Owned);
+    assert!(!fs::read_dir(active).unwrap().flatten().any(|entry| {
+        entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".dsf-backup-")
+    }));
 }
 
 #[test]
@@ -375,13 +620,13 @@ fn managed_repair_preserves_matching_external_folders() {
     )
     .unwrap();
     let owned = Installed::read(package, &directory, &directory.index().unwrap());
-    assert!(owned.installable(package));
+    assert!(owned.installable());
     assert!(!owned.missing.contains(&"Polestar"));
     assert!(owned.owned.is_empty());
 
     fs::write(path.join("Polestar.toc"), "## Version: different").unwrap();
     let owned = Installed::read(package, &directory, &directory.index().unwrap());
-    assert!(!owned.installable(package));
+    assert!(!owned.installable());
     assert!(Removal::Managed(package).remove(&game).is_err());
     assert!(path.is_dir());
 }

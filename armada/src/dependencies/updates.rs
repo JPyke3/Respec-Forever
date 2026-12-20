@@ -1,184 +1,198 @@
-use std::cmp::Ordering;
-use std::fs::{self, OpenOptions};
-use std::io;
+use std::io::{self, Read, Write};
 use std::process::{Command, Stdio};
-use std::sync::LazyLock;
+use std::sync::atomic::AtomicBool;
+use std::thread;
+use std::time::Duration;
 
-use regex::Regex;
 use serde_json::Value;
 
-use super::catalog::{Follow, Package};
+use super::catalog::Package;
+use super::{check_cancel, invalid};
+use crate::localization::tr_format;
 
-const MAX_PKG: u64 = 4_000_000_000;
-const GROW: u64 = 4;
-const SHA: LazyLock<Regex> = LazyLock::new(|| Regex::new("^[0-9a-f]{64}$").unwrap());
-const PRERELEASE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"-(alpha|beta|rc)\.?(\d+)$").unwrap());
+const MAX_PACKAGE_BYTES: u64 = 4_000_000_000;
+const MAX_RELEASE_BYTES: u64 = 8 << 20;
+const METADATA_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// A newer release GitHub has for a package's pin. Its size and digest were checked before it was
-/// accepted; the version is all the add-on's notice needs.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Version(Vec<u64>);
+
+impl Version {
+    pub(super) fn parse(text: &str) -> Option<Self> {
+        Self::numeric(text.strip_prefix(['v', 'V']).unwrap_or(text))
+    }
+
+    fn numeric(text: &str) -> Option<Self> {
+        let mut parts: Vec<u64> = text
+            .split('.')
+            .map(|part| {
+                part.bytes()
+                    .all(|byte| byte.is_ascii_digit())
+                    .then(|| part.parse().ok())
+                    .flatten()
+            })
+            .collect::<Option<_>>()?;
+        while parts.last() == Some(&0) {
+            parts.pop();
+        }
+        Some(Self(parts))
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Download {
+    pub url: String,
+    pub size: u64,
+    pub sha256: String,
+}
+
+impl From<&Package> for Download {
+    fn from(package: &Package) -> Self {
+        Self {
+            url: package.url.to_owned(),
+            size: package.size,
+            sha256: package.sha256.to_owned(),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Release {
     pub version: String,
+    pub(super) number: Version,
+    pub(super) download: Download,
 }
 
 impl Release {
-    pub(crate) fn notice(&self, package: &Package) -> String {
-        format!(
-            "A newer version is out: {} {} (you have {}).",
-            package.title, self.version, package.version
+    pub(crate) fn is_newer(&self, installed: &Version) -> bool {
+        self.number > *installed
+    }
+
+    pub(crate) fn notice(&self, package: &Package, installed: &str) -> String {
+        tr_format(
+            "A newer version is out: {name} {version} (you have {installed}).",
+            &[
+                ("name", &package.title),
+                ("version", &self.version),
+                ("installed", &installed),
+            ],
         )
     }
-}
 
-/// Plain versions compare as numbers component by component ("1.10" above "1.2"); a prerelease
-/// ranks below its plain version (beta.4 above beta.3, above beta).
-pub(crate) fn version_compare(a: &str, b: &str) -> Ordering {
-    let (base_a, pre_a) = split_prerelease(a);
-    let (base_b, pre_b) = split_prerelease(b);
-    match numeric_compare(base_a, base_b) {
-        Ordering::Equal => compare_prerelease(pre_a, pre_b),
-        other => other,
+    fn pinned(package: &Package, installed: &Version) -> Option<Self> {
+        let release = Self {
+            version: package.version.to_owned(),
+            number: Version::parse(package.version)?,
+            download: package.into(),
+        };
+        release.is_newer(installed).then_some(release)
     }
 }
 
-fn split_prerelease(version: &str) -> (&str, Option<(&str, u64)>) {
-    let Some(captures) = PRERELEASE.captures(version) else {
-        return (version, None);
-    };
-    let at = captures
-        .get(0)
-        .expect("prerelease capture has a full match");
-    (
-        &version[..at.start()],
-        Some((captures.get(1).unwrap().as_str(), number(&captures[2]))),
-    )
-}
-
-fn number(text: &str) -> u64 {
-    text.parse().unwrap_or(0)
-}
-
-fn numeric_compare(a: &str, b: &str) -> Ordering {
-    let a: Vec<u64> = a.split('.').map(number).collect();
-    let b: Vec<u64> = b.split('.').map(number).collect();
-    for index in 0..a.len().max(b.len()) {
-        match a
-            .get(index)
-            .copied()
-            .unwrap_or(0)
-            .cmp(&b.get(index).copied().unwrap_or(0))
-        {
-            Ordering::Equal => {}
-            other => return other,
-        }
-    }
-    Ordering::Equal
-}
-
-fn compare_prerelease(a: Option<(&str, u64)>, b: Option<(&str, u64)>) -> Ordering {
-    match (a, b) {
-        (None, None) => Ordering::Equal,
-        (None, Some(_)) => Ordering::Greater, // plain is newer than its prereleases
-        (Some(_), None) => Ordering::Less,
-        (Some(a), Some(b)) => {
-            let rank = |kind: &str| match kind {
-                "alpha" => 0,
-                "beta" => 1,
-                _ => 2,
-            };
-            rank(a.0).cmp(&rank(b.0)).then_with(|| a.1.cmp(&b.1))
-        }
-    }
-}
-
-/// GitHub's releases as one JSON array; the newest plain release on [package]'s own track above
-/// its pin, or `None` when there is none. Pure: the tests call it with a fixture.
-pub(crate) fn pick_release(package: &Package, releases: &Value) -> Option<Release> {
-    let follow = package.follow.as_ref()?;
-    let mut best: Option<String> = None;
-    for release in releases.as_array()? {
-        if release.get("draft") == Some(&Value::Bool(true))
-            || release.get("prerelease") == Some(&Value::Bool(true))
-        {
-            continue;
-        }
-        let tag = release.get("tag_name")?.as_str()?;
-        let version = plain_version(follow, tag)?;
-        if version_compare(version, package.version) != Ordering::Greater {
-            continue;
-        }
-        if best
-            .as_ref()
-            .is_some_and(|current| version_compare(version, current) != Ordering::Greater)
-        {
-            continue;
-        }
-        if !believable_asset(follow, release, version, package.size) {
-            continue;
-        }
-        best = Some(version.to_owned());
-    }
-    best.map(|version| Release { version })
-}
-
-fn plain_version<'a>(follow: &Follow, tag: &'a str) -> Option<&'a str> {
-    let version = tag.strip_prefix(follow.tag_prefix)?;
-    (!version.is_empty()
-        && version
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || byte == b'.'))
-    .then_some(version)
-}
-
-fn believable_asset(follow: &Follow, release: &Value, version: &str, pin: u64) -> bool {
-    let name = format!("{}{}{}", follow.asset_prefix, version, follow.asset_suffix);
-    let Some(assets) = release.get("assets").and_then(Value::as_array) else {
-        return false;
-    };
-    let Some(asset) = assets
+pub(super) fn pick_release(
+    package: &Package,
+    installed: &Version,
+    releases: &Value,
+) -> Option<Release> {
+    releases
+        .as_array()?
         .iter()
-        .find(|asset| asset.get("name").and_then(Value::as_str) == Some(name.as_str()))
-    else {
-        return false;
-    };
-    let (Some(digest), Some(bytes), Some(url)) = (
-        asset
-            .get("digest")
-            .and_then(Value::as_str)
-            .and_then(|digest| digest.strip_prefix("sha256:")),
-        asset.get("size").and_then(Value::as_u64),
-        asset.get("browser_download_url").and_then(Value::as_str),
-    ) else {
-        return false;
-    };
-    SHA.is_match(digest) && !url.is_empty() && sane(pin, bytes)
+        .filter_map(|entry| parse_release(package, entry))
+        .filter(|release| release.is_newer(installed))
+        .max_by(|left, right| left.number.cmp(&right.number))
 }
 
-/// A newer release's size is believable: more than nothing, at most [GROW] times the pin's.
-fn sane(pin: u64, bytes: u64) -> bool {
-    bytes > 0 && bytes <= (pin.saturating_mul(GROW)).min(MAX_PKG)
-}
-
-/// The newest release GitHub has for [package]'s pin, read live; `None` on any failure (offline,
-/// no newer plain release, the host has no API). Nothing is downloaded.
-pub(crate) fn fetch_release(package: &Package) -> Option<Release> {
+fn parse_release(package: &Package, entry: &Value) -> Option<Release> {
     let follow = package.follow.as_ref()?;
-    let url = format!(
-        "https://api.github.com/repos/{}/releases?per_page=100",
-        follow.repo
-    );
-    pick_release(package, &serde_json::from_str(&fetch(&url).ok()?).ok()?)
+    if entry["draft"].as_bool()? || entry["prerelease"].as_bool()? {
+        return None;
+    }
+    let tag = entry["tag_name"].as_str()?;
+    let version = tag.strip_prefix(follow.tag_prefix)?;
+    let number = Version::numeric(version)?;
+    let name = format!("{}{}{}", follow.asset_prefix, version, follow.asset_suffix);
+    let mut matches = entry["assets"]
+        .as_array()?
+        .iter()
+        .filter(|asset| asset["name"].as_str() == Some(&name));
+    let asset = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    let size = asset["size"].as_u64()?;
+    let digest = asset["digest"].as_str()?.strip_prefix("sha256:")?;
+    if size == 0
+        || size > (package.size.saturating_mul(4)).min(MAX_PACKAGE_BYTES)
+        || digest.len() != 64
+        || !digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    Some(Release {
+        version: version.to_owned(),
+        number,
+        download: Download {
+            url: format!(
+                "https://github.com/{}/releases/download/{tag}/{name}",
+                follow.repo
+            ),
+            size,
+            sha256: digest.to_ascii_lowercase(),
+        },
+    })
 }
 
-fn fetch(url: &str) -> io::Result<String> {
-    let directory = tempfile::tempdir()?;
-    let path = directory.path().join("releases.json");
-    let file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)?;
-    let mut curl = Command::new("curl")
+pub(crate) fn check_releases(
+    installed: Vec<(&'static Package, Version)>,
+    cancel: &AtomicBool,
+) -> Vec<(&'static Package, Release)> {
+    let mut feeds = std::collections::BTreeMap::new();
+    for (package, _) in &installed {
+        if let Some(follow) = &package.follow {
+            feeds.entry(follow.repo).or_insert(None);
+        }
+    }
+    thread::scope(|scope| {
+        for (repo, feed) in &mut feeds {
+            scope.spawn(move || {
+                let url = format!("https://api.github.com/repos/{repo}/releases?per_page=100");
+                let mut bytes = Vec::new();
+                if transfer(
+                    &url,
+                    &mut bytes,
+                    MAX_RELEASE_BYTES,
+                    Some(METADATA_TIMEOUT),
+                    cancel,
+                )
+                .is_ok()
+                {
+                    *feed = serde_json::from_slice::<Value>(&bytes).ok();
+                }
+            });
+        }
+    });
+    installed
+        .into_iter()
+        .filter_map(|(package, version)| {
+            let update = match &package.follow {
+                Some(follow) => pick_release(package, &version, feeds[follow.repo].as_ref()?)?,
+                None => Release::pinned(package, &version)?,
+            };
+            Some((package, update))
+        })
+        .collect()
+}
+
+pub(super) fn transfer(
+    url: &str,
+    output: &mut (impl Write + Send),
+    limit: u64,
+    timeout: Option<Duration>,
+    cancel: &AtomicBool,
+) -> io::Result<()> {
+    check_cancel(cancel)?;
+    let mut command = Command::new("curl");
+    command
         .args([
             "-q",
             "--fail",
@@ -189,17 +203,47 @@ fn fetch(url: &str) -> io::Result<String> {
             "=https",
             "--proto-redir",
             "=https",
-            "--max-time",
-            "30",
+            "--max-redirs",
+            "5",
+            "--connect-timeout",
+            "12",
+            "--speed-time",
+            "12",
+            "--speed-limit",
+            "1",
             "--user-agent",
             env!("CARGO_PKG_NAME"),
+            "--max-filesize",
         ])
-        .arg(url)
-        .stdout(Stdio::from(file))
-        .spawn()?;
-    let status = curl.wait()?;
-    if !status.success() {
-        return Err(io::Error::other(format!("GitHub answered {}", status)));
+        .arg(limit.to_string());
+    if let Some(timeout) = timeout {
+        command.args(["--max-time", &timeout.as_secs_f64().max(0.001).to_string()]);
     }
-    fs::read_to_string(&path)
+    let mut curl = command.arg(url).stdout(Stdio::piped()).spawn()?;
+    let stdout = curl.stdout.take().expect("curl has piped output");
+    let (result, bytes) = thread::scope(|scope| {
+        let writer = scope.spawn(move || io::copy(&mut stdout.take(limit + 1), output));
+        let result = loop {
+            if let Err(error) = check_cancel(cancel) {
+                break Err(error);
+            }
+            match curl.try_wait() {
+                Ok(Some(status)) if status.success() => break Ok(()),
+                Ok(Some(status)) => {
+                    break Err(io::Error::other(format!("Download failed ({status})")));
+                }
+                Ok(None) => thread::sleep(Duration::from_millis(50)),
+                Err(error) => break Err(error),
+            }
+        };
+        if result.is_err() {
+            let _ = curl.kill();
+            let _ = curl.wait();
+        }
+        (result, writer.join().expect("curl output writer panicked"))
+    });
+    if bytes? > limit {
+        return Err(invalid("Download exceeds its size limit."));
+    }
+    result
 }

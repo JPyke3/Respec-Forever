@@ -57,6 +57,14 @@ During updates and startup, **Game** stays highlighted. A moving gold light mean
 
 **Add-ons** opens the manager for the selected client. On WoW Forever, select a package to check its size and status, install or repair it, or change its options. Spoken has two speech controls and optional audio packs. Highlight a pack to see its version and download size or installation status below the list. Respec applies the speech controls at launch. To add your own packages, choose **Import ZIPs…**, select trusted archives in the system file picker, review the folders and confirm. The picker may need touch. Removal moves Respec-owned folders to a backup and leaves account and character data in place. **B** cancels a removal or returns to the previous selection. In the companion, **Settings → General → Polestar companion** only changes visibility.
 
+When you press **Play**, Respec checks the WoW Forever add-ons you installed through its catalog. To keep a specific version, open **Add-ons**, select the package, and set **Automatic updates** to **Off**. Updates are on by default, even when Respec enhancements are off.
+
+Respec checks GitHub for stable releases of Polestar, Spoken, Manners, Loot Sparkles, Smart Graphics, and LevelSmith. Each installed Spoken audio pack has its own update setting. QuestTrail updates when Respec ships a newer catalog version.
+
+Automatic downloads share a two-minute window on each launch. Some audio packs exceed 1 GB. If a download times out, Respec keeps your copy and tries again the next time you play. Respec leaves manual installs, imported ZIPs, and incomplete packages alone.
+
+Respec checks each download’s size, SHA-256 checksum, and add-on folders before it replaces your copy. It keeps the previous version in a hidden backup folder under `Interface/AddOns`. If the check or download fails, you can still play with your installed version.
+
 **Battle.net** offers three choices for WoW Forever.
 
 - **Sign in with Battle.net** selects experimental browser sign-in. Press **Play** to open Blizzard’s website in a private WebKit window. Check the displayed site before entering details. Use touch or the Steam keyboard for account entry and verification. Respec requests a fresh session using the Wine helper. This option does not save your password or remove an existing wallet login. The choice lasts for this launcher session. Close the window to cancel. If sign-in fails, choose **Battle.net → Use game sign-in**.
