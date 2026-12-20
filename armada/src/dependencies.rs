@@ -9,11 +9,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use regex::Regex;
 use sha2::{Digest, Sha256};
@@ -21,6 +19,7 @@ use sha2::{Digest, Sha256};
 #[cfg(test)]
 use crate::launch::game_at;
 use crate::launch::{Game, OptionalAddon, Settings};
+use crate::localization::{tr, tr_format};
 
 pub(crate) use archive::Manifest;
 use archive::{Archive, MAX_IMPORT_BYTES, MAX_IMPORT_ENTRIES, MAX_UNPACKED_BYTES};
@@ -29,9 +28,10 @@ pub(crate) use catalog::{LEVELSMITH, MANNERS, QUESTTRAIL, SPARKLES};
 pub(crate) use catalog::{PACKAGES, Package, PackageOption, SPOKEN, SPOKEN_MODULES};
 use catalog::{POLESTAR, QUESTIEDB, SMART_GRAPHICS};
 use storage::{Directory, Stage, fold, owns};
-pub(crate) use updates::{Release, fetch_release};
 #[cfg(test)]
-pub(crate) use updates::{pick_release, version_compare};
+use updates::pick_release;
+use updates::{Download, Version, transfer};
+pub(crate) use updates::{Release, check_releases};
 
 const IMPORT_OWNER: &str = "imported";
 
@@ -52,16 +52,23 @@ pub(crate) enum PackageState {
 #[derive(Debug, Default)]
 pub(crate) struct Inventory {
     pub imports: Vec<Imported>,
-    packages: BTreeMap<&'static str, PackageState>,
+    packages: BTreeMap<&'static str, PackageEntry>,
     parked: BTreeSet<String>,
 }
 
-/// Per-add-on settings (the player's own choices, one key per add-on option). Lives beside the
-/// companion settings so both stay under the config directory's lock discipline.
+#[derive(Debug)]
+struct PackageEntry {
+    state: PackageState,
+    version: Option<String>,
+    updatable: Option<Version>,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Options(BTreeMap<String, bool>);
 
 impl Options {
+    const AUTO_UPDATE: &str = "auto_update";
+
     pub(crate) fn read(path: &Path) -> io::Result<Self> {
         match fs::read(path) {
             Ok(bytes) => serde_json::from_slice(&bytes)
@@ -72,7 +79,20 @@ impl Options {
         }
     }
 
-    pub(crate) fn write(&self, path: &Path) -> io::Result<()> {
+    pub(crate) fn auto_update(&self) -> bool {
+        self.0.get(Self::AUTO_UPDATE).copied().unwrap_or_else(|| {
+            !self
+                .0
+                .iter()
+                .any(|(key, enabled)| !enabled && key.ends_with(".auto_update"))
+        })
+    }
+
+    pub(crate) fn set_auto_update(path: &Path, enabled: bool) -> io::Result<()> {
+        Self::save(path, Self::AUTO_UPDATE.to_owned(), enabled).map(|_| ())
+    }
+
+    fn save(path: &Path, key: String, value: bool) -> io::Result<Self> {
         let directory = path.parent().expect("add-on options path has a directory");
         fs::create_dir_all(directory)?;
         let lock = OpenOptions::new()
@@ -81,12 +101,14 @@ impl Options {
             .truncate(false)
             .open(path.with_extension("lock"))?;
         lock.lock()?;
+        let mut options = Self::read(path)?;
+        options.0.insert(key, value);
         let mut file = tempfile::NamedTempFile::new_in(directory)?;
-        serde_json::to_writer(&mut file, &self.0).map_err(|error| io::Error::other(error))?;
+        serde_json::to_writer(&mut file, &options.0).map_err(|error| io::Error::other(error))?;
         file.write_all(b"\n")?;
         file.as_file().sync_all()?;
         file.persist(path)?;
-        Ok(())
+        Ok(options)
     }
 
     pub(crate) fn get(&self, package: &Package, option: &PackageOption) -> bool {
@@ -96,8 +118,15 @@ impl Options {
             .unwrap_or(option.default)
     }
 
-    pub(crate) fn set(&mut self, package: &Package, option: &PackageOption, value: bool) {
-        self.0.insert(Self::key(package, option), value);
+    pub(crate) fn set(
+        &mut self,
+        path: &Path,
+        package: &Package,
+        option: &PackageOption,
+        value: bool,
+    ) -> io::Result<()> {
+        *self = Self::save(path, Self::key(package, option), value)?;
+        Ok(())
     }
 
     fn key(package: &Package, option: &PackageOption) -> String {
@@ -107,11 +136,31 @@ impl Options {
 
 impl Inventory {
     pub(crate) fn read(game: &Game) -> io::Result<Self> {
+        let parked = Directory::parked(game.flavor())?;
+        let parked_index = parked
+            .as_ref()
+            .map(Directory::index)
+            .transpose()?
+            .unwrap_or_default();
         let mut inventory = Self {
-            parked: Directory::parked_names(game.flavor())?,
+            parked: parked_index.keys().cloned().collect(),
             ..Self::default()
         };
         let Some(directory) = open_existing(game.flavor())? else {
+            if let Some(parked) = parked {
+                for package in PACKAGES.into_iter().chain(SPOKEN_MODULES) {
+                    if inventory.is_parked(package) {
+                        inventory.packages.insert(
+                            package.folders[0],
+                            PackageEntry {
+                                state: PackageState::Missing,
+                                version: primary_version(package, &parked, &parked_index),
+                                updatable: None,
+                            },
+                        );
+                    }
+                }
+            }
             return Ok(inventory);
         };
         let index = directory.index()?;
@@ -136,9 +185,21 @@ impl Inventory {
         }
         for package in PACKAGES.into_iter().chain(SPOKEN_MODULES) {
             let installed = Installed::read(package, &directory, &index);
-            inventory
-                .packages
-                .insert(package.folders[0], installed.state(package));
+            let updatable = (!inventory.is_parked(package))
+                .then(|| installed.update_version(&directory))
+                .flatten();
+            let state = installed.state();
+            let version = installed
+                .version
+                .or_else(|| primary_version(package, parked.as_ref()?, &parked_index));
+            inventory.packages.insert(
+                package.folders[0],
+                PackageEntry {
+                    state,
+                    version,
+                    updatable,
+                },
+            );
         }
         Ok(inventory)
     }
@@ -146,8 +207,16 @@ impl Inventory {
     pub(crate) fn package(&self, package: &Package) -> PackageState {
         self.packages
             .get(package.folders[0])
-            .copied()
+            .map(|install| install.state)
             .unwrap_or(PackageState::Missing)
+    }
+
+    pub(crate) fn version(&self, package: &Package) -> Option<&str> {
+        self.packages.get(package.folders[0])?.version.as_deref()
+    }
+
+    pub(crate) fn update_version(&self, package: &Package) -> Option<&Version> {
+        self.packages.get(package.folders[0])?.updatable.as_ref()
     }
 
     pub(crate) fn is_parked(&self, package: &Package) -> bool {
@@ -157,8 +226,7 @@ impl Inventory {
 
 fn is_parked(package: &Package, parked: &BTreeSet<String>) -> bool {
     package
-        .folders
-        .iter()
+        .known_folders()
         .any(|name| parked.contains(&fold(name)))
         || (std::ptr::eq(package, &SPOKEN)
             && SPOKEN_MODULES
@@ -194,8 +262,7 @@ pub(crate) fn reconcile_launch_addons(
         .chain([&QUESTIEDB])
         .flat_map(|package| {
             package
-                .folders
-                .iter()
+                .known_folders()
                 .map(move |name| (fold(name), package.owner()))
         })
         .collect();
@@ -366,9 +433,39 @@ fn inspect(
     Ok(candidates)
 }
 
+fn primary_version(
+    package: &Package,
+    directory: &Directory,
+    index: &BTreeMap<String, Vec<String>>,
+) -> Option<String> {
+    let [name] = index.get(&fold(package.folders[0]))?.as_slice() else {
+        return None;
+    };
+    let path = directory.path().join(name);
+    if !path.symlink_metadata().ok()?.is_dir() {
+        return None;
+    }
+    let version = archive::installed_manifest(&path, name).ok()?.version;
+    (!version.is_empty()).then_some(version)
+}
+
+fn layout(package: &Package, version: Option<&Version>) -> &'static [&'static str] {
+    if let Some((legacy, folders)) = package.legacy_layout()
+        && version.is_some()
+        && version == Version::parse(legacy).as_ref()
+    {
+        return folders;
+    }
+    package.folders
+}
+
 struct Installed {
+    folders: &'static [&'static str],
+    version: Option<String>,
     missing: Vec<&'static str>,
     owned: BTreeMap<String, String>,
+    owned_in_layout: usize,
+    unexpected: bool,
     repairable: bool,
 }
 
@@ -378,42 +475,59 @@ impl Installed {
         directory: &Directory,
         index: &BTreeMap<String, Vec<String>>,
     ) -> Self {
+        let version = primary_version(package, directory, index);
+        let folders = layout(
+            package,
+            version.as_deref().and_then(Version::parse).as_ref(),
+        );
         let mut installed = Self {
+            folders,
+            version,
             missing: Vec::new(),
             owned: BTreeMap::new(),
-            repairable: package.repair,
+            owned_in_layout: 0,
+            unexpected: false,
+            repairable: package.repair && folders == package.folders,
         };
         let owner = package.owner();
-        for &name in package.folders {
+        for name in package.known_folders() {
+            let in_layout = folders.contains(&name);
             match index.get(&fold(name)).map(Vec::as_slice) {
-                None => installed.missing.push(name),
-                Some([actual]) => {
-                    let path = directory.path().join(actual);
-                    if owns(&path, &owner) {
-                        installed.owned.insert(actual.clone(), owner.clone());
-                    }
-                    if installed.repairable {
-                        let toc = path.join(format!("{name}.toc"));
-                        installed.repairable = !path.is_symlink()
-                            && !toc.is_symlink()
-                            && Manifest::from_file(&toc, name)
-                                .is_ok_and(|manifest| manifest.version == package.version);
+                None if in_layout => installed.missing.push(name),
+                None => (),
+                Some(names) => {
+                    installed.unexpected |= !in_layout;
+                    if let [actual] = names {
+                        let path = directory.path().join(actual);
+                        if owns(&path, &owner) {
+                            installed.owned.insert(actual.clone(), owner.clone());
+                            installed.owned_in_layout += usize::from(in_layout);
+                        }
+                        if installed.repairable && in_layout {
+                            let toc = path.join(format!("{name}.toc"));
+                            installed.repairable = !path.is_symlink()
+                                && !toc.is_symlink()
+                                && Manifest::from_file(&toc, name)
+                                    .is_ok_and(|manifest| manifest.version == package.version);
+                        }
+                    } else {
+                        installed.repairable = false;
                     }
                 }
-                Some(_) => installed.repairable = false,
             }
         }
+        installed.repairable &= !installed.unexpected;
         installed
     }
 
-    fn state(&self, package: &Package) -> PackageState {
-        let present = package.folders.len() - self.missing.len();
+    fn state(&self) -> PackageState {
+        let present = self.folders.len() - self.missing.len();
         match (
             present,
             self.missing.is_empty(),
-            self.owned.len() == present,
+            self.owned_in_layout == present,
         ) {
-            (0, _, _) => PackageState::Missing,
+            (0, _, _) if !self.unexpected => PackageState::Missing,
             (_, true, true) => PackageState::Owned,
             (_, true, false) => PackageState::External {
                 complete: true,
@@ -432,9 +546,28 @@ impl Installed {
         }
     }
 
-    fn installable(&self, package: &Package) -> bool {
-        !self.missing.is_empty() && (self.repairable || self.missing.len() == package.folders.len())
+    fn installable(&self) -> bool {
+        !self.unexpected
+            && !self.missing.is_empty()
+            && (self.repairable || self.missing.len() == self.folders.len())
     }
+
+    fn update_version(&self, directory: &Directory) -> Option<Version> {
+        if self.unexpected || self.state() != PackageState::Owned {
+            return None;
+        }
+        let version = Version::parse(self.version.as_deref()?)?;
+        self.owned
+            .keys()
+            .all(|name| matches_version(&directory.path().join(name), name, &version))
+            .then_some(version)
+    }
+}
+
+fn matches_version(path: &Path, folder: &str, version: &Version) -> bool {
+    archive::installed_manifest(path, folder).is_ok_and(|manifest| {
+        manifest.compatible && Version::parse(&manifest.version).as_ref() == Some(version)
+    })
 }
 
 #[derive(Clone, Debug)]
@@ -540,6 +673,132 @@ pub fn install_dependencies(
     first_error.map_or(Ok(()), Err)
 }
 
+pub(crate) fn update_dependencies(
+    flavor: &Path,
+    options_path: &Path,
+    cancel: &AtomicBool,
+    progress: &impl Fn(&str),
+) -> io::Result<()> {
+    check_cancel(cancel)?;
+    if !Options::read(options_path)?.auto_update() {
+        return Ok(());
+    }
+    let Some(directory) = open_existing(flavor)? else {
+        return Ok(());
+    };
+    let index = directory.index()?;
+    let parked = Directory::parked_names(flavor)?;
+    let installed: Vec<_> = PACKAGES
+        .into_iter()
+        .chain(SPOKEN_MODULES)
+        .filter(|package| !is_parked(package, &parked))
+        .filter_map(|package| {
+            Installed::read(package, &directory, &index)
+                .update_version(&directory)
+                .map(|version| (package, version))
+        })
+        .collect();
+    if installed.is_empty() {
+        return Ok(());
+    }
+    progress(tr("Checking for add-on updates…"));
+    let mut releases = check_releases(installed, cancel);
+    releases.sort_by_key(|(_, release)| release.download.size);
+    let deadline = Instant::now() + Duration::from_secs(120);
+    for (package, release) in releases {
+        check_cancel(cancel)?;
+        let result = update_package(flavor, package, &release, deadline, cancel, progress);
+        match result {
+            Ok(true) => progress(&tr_format(
+                "Updated {name} to {version}.",
+                &[("name", &package.title), ("version", &release.version)],
+            )),
+            Ok(false) => (),
+            Err(error) => eprintln!("Could not update {}. {error}", package.title),
+        }
+    }
+    check_cancel(cancel)
+}
+
+fn update_package(
+    flavor: &Path,
+    package: &Package,
+    release: &Release,
+    deadline: Instant,
+    cancel: &AtomicBool,
+    progress: &impl Fn(&str),
+) -> io::Result<bool> {
+    check_parked(flavor, package)?;
+    let directory = Directory::open(flavor, false)?;
+    let installed = Installed::read(package, &directory, &directory.index()?);
+    let Some(version) = installed.update_version(&directory) else {
+        return Ok(false);
+    };
+    if !release.is_newer(&version) {
+        return Ok(false);
+    }
+    let Some(timeout) = deadline.checked_duration_since(Instant::now()) else {
+        return Ok(false);
+    };
+    let stage = directory.stage()?;
+    progress(&tr_format(
+        "Downloading {name}…",
+        &[("name", &format!("{} {}", package.title, release.version))],
+    ));
+    download(
+        &release.download,
+        &stage.path().join("download.zip"),
+        Some(timeout),
+        cancel,
+    )?;
+    progress(&tr_format("Preparing {name}…", &[("name", &package.title)]));
+    unpack(
+        package,
+        release.download.size,
+        stage.path(),
+        Some(&release.number),
+        cancel,
+    )?;
+    publish_update(
+        flavor, package, release, &installed, &version, &stage, cancel,
+    )
+}
+
+fn publish_update(
+    flavor: &Path,
+    package: &Package,
+    release: &Release,
+    installed: &Installed,
+    version: &Version,
+    stage: &Stage,
+    cancel: &AtomicBool,
+) -> io::Result<bool> {
+    let directory = stage.current(flavor)?;
+    directory.lock()?;
+    check_cancel(cancel)?;
+    check_parked(flavor, package)?;
+    let now = Installed::read(package, &directory, &directory.index()?);
+    if now.owned != installed.owned
+        || now.update_version(&directory).as_ref() != Some(version)
+        || !release.is_newer(version)
+    {
+        return Ok(false);
+    }
+    let folders: Vec<_> = layout(package, Some(&release.number))
+        .iter()
+        .map(|&name| (name.to_owned(), stage.path().join(name)))
+        .collect();
+    stage.replace(
+        &directory,
+        package.folders[0],
+        &folders,
+        &package.owner(),
+        &now.owned,
+    )?;
+    let _ = directory.cap_backups_for(Some(package.folders[0]));
+    Ok(true)
+}
+
 pub(crate) fn install_managed(
     game: &Game,
     package: &Package,
@@ -572,21 +831,24 @@ fn install_package(
 ) -> io::Result<bool> {
     check_parked(flavor, package)?;
     let directory = Directory::open(flavor, true)?;
-    if !Installed::read(package, &directory, &directory.index()?).installable(package) {
+    if !Installed::read(package, &directory, &directory.index()?).installable() {
         return Ok(false);
     }
     let stage = directory.stage()?;
     let archive = stage.path().join("download.zip");
-    progress(&format!("Downloading {}…", package.title));
-    download(package, &archive, cancel)?;
-    progress(&format!("Preparing {}…", package.title));
-    unpack(package, &archive, stage.path(), cancel)?;
+    progress(&tr_format(
+        "Downloading {name}…",
+        &[("name", &package.title)],
+    ));
+    download(&package.into(), &archive, None, cancel)?;
+    progress(&tr_format("Preparing {name}…", &[("name", &package.title)]));
+    unpack(package, package.size, stage.path(), None, cancel)?;
     let directory = stage.current(flavor)?;
     directory.lock()?;
     check_cancel(cancel)?;
     check_parked(flavor, package)?;
     let installed = Installed::read(package, &directory, &directory.index()?);
-    if !installed.installable(package) {
+    if !installed.installable() {
         return Ok(false);
     }
     let folders: Vec<_> = installed
@@ -599,13 +861,20 @@ fn install_package(
     Ok(true)
 }
 
-fn unpack(package: &Package, path: &Path, stage: &Path, cancel: &AtomicBool) -> io::Result<()> {
+fn unpack(
+    package: &Package,
+    size: u64,
+    stage: &Path,
+    expected: Option<&Version>,
+    cancel: &AtomicBool,
+) -> io::Result<()> {
     static NOTICE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)^(licen[cs]e|copying|third[_-]?party|notices?|credits)([._-].*)?$")
             .unwrap()
     });
-    let limit = (package.size * 8).clamp(MAX_UNPACKED_BYTES, 4_000_000_000);
-    let mut archive = Archive::open(path, package.size, limit, 40_000, cancel)?;
+    let folders = layout(package, expected);
+    let limit = (size * 8).clamp(MAX_UNPACKED_BYTES, 4_000_000_000);
+    let mut archive = Archive::open(&stage.join("download.zip"), size, limit, 40_000, cancel)?;
     let mut notices = Vec::new();
     let mut manifests = BTreeSet::new();
     for (path, entry) in std::mem::take(&mut archive.files) {
@@ -615,18 +884,30 @@ fn unpack(package: &Package, path: &Path, stage: &Path, cancel: &AtomicBool) -> 
         if depth == 1 && NOTICE.is_match(root) {
             archive.extract(entry, &stage.join(&path))?;
             notices.push(path);
-        } else if depth > 1 && package.folders.contains(&root) {
+        } else if depth > 1 && folders.contains(&root) {
             if depth == 2 && archive::is_manifest(&path) {
                 manifests.insert(root.to_owned());
             }
             archive.extract(entry, &stage.join(path))?;
+        } else if expected.is_some() && (depth > 1 || archive::is_manifest(&path)) {
+            return Err(invalid(format!(
+                "Unexpected add-on path in update: {}.",
+                path.display()
+            )));
         }
     }
-    for &folder in package.folders {
+    for &folder in folders {
         if !manifests.contains(folder) {
             return Err(invalid(format!("Missing {folder} add-on manifest.")));
         }
         let directory = stage.join(folder);
+        if let Some(version) = expected
+            && !matches_version(&directory, folder, version)
+        {
+            return Err(invalid(format!(
+                "Unexpected version or interface in {folder}."
+            )));
+        }
         let names: BTreeSet<_> = directory
             .read_dir()?
             .filter_map(Result::ok)
@@ -673,54 +954,19 @@ fn check_cancel(cancel: &AtomicBool) -> io::Result<()> {
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
-fn download(addon: &Package, destination: &Path, cancel: &AtomicBool) -> io::Result<()> {
-    let file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(destination)?;
-    let mut curl = Command::new("curl")
-        .args([
-            "-q",
-            "--fail",
-            "--silent",
-            "--show-error",
-            "--location",
-            "--proto",
-            "=https",
-            "--proto-redir",
-            "=https",
-            "--max-redirs",
-            "5",
-            "--connect-timeout",
-            "12",
-            "--speed-time",
-            "12",
-            "--speed-limit",
-            "1",
-            "--max-filesize",
-        ])
-        .arg(addon.size.to_string())
-        .arg(addon.url)
-        .stdout(Stdio::from(file))
-        .spawn()?;
-    let result = loop {
-        match curl.try_wait() {
-            Ok(Some(status)) if status.success() => break Ok(()),
-            Ok(Some(status)) => break Err(io::Error::other(format!("Download failed ({status})"))),
-            Ok(None) => {
-                if let Err(error) = check_cancel(cancel) {
-                    break Err(error);
-                }
-                sleep(Duration::from_millis(50));
-            }
-            Err(error) => break Err(error),
-        }
-    };
-    if result.is_err() {
-        let _ = curl.kill();
-        let _ = curl.wait();
+fn download(
+    addon: &Download,
+    destination: &Path,
+    timeout: Option<Duration>,
+    cancel: &AtomicBool,
+) -> io::Result<()> {
+    {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(destination)?;
+        transfer(&addon.url, &mut file, addon.size, timeout, cancel)?;
     }
-    result?;
     let mut file = File::open(destination)?;
     if file.metadata()?.len() != addon.size {
         return Err(invalid("Add-on download size mismatch"));

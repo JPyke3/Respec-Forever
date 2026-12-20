@@ -28,6 +28,7 @@ Run `sha256sum -c dist/Respec-Forever-pregame-release-aarch64.AppImage.sha256` f
 # Compile a development binary and run the launcher in a private X display.
 armada/tools/container build
 armada/tools/container verify launcher-forever bash -ec 'armada-ui doctor; sleep 5; armada-ui snapshot ready'
+armada/tools/container armada/tools/verify-addon-updates
 
 # Run a focused Rust test or an arbitrary command in the same environment.
 armada/tools/container test launcher::addons
@@ -38,6 +39,8 @@ armada/tools/container bash
 Use `CARGO_BUILD_JOBS=2 armada/tools/container package` to reduce parallel compilation. The default is five build jobs. The wrapper runs Rust tests one at a time. On the Thor, a parallel run stalled in companion navigation and failed an installer test. Both passed in sequence. To exercise parallel execution, use `armada/tools/container test -- --test-threads=4`. `armada/tools/container package debug` produces a separate debug image. The release build is better for testing navigation with software rendering.
 
 `verify-package` checks the release digest, extracts the AppImage in a scratch directory and drives the packaged launcher with a fake WoW client and stub Proton. It sends keyboard equivalents of D-pad, Select and Back. Use the button prompts shown by the launcher when testing on a controller. Check the snapshots and action logs in the three newest `dist/verification/verify-armada/run.*` folders. Check that Right opens Add-ons, Back restores the previous selection, and Left from Game opens Settings. The script compares the shape and position of the gold pointer in Game, Add-ons and Battle.net against Settings at 960×720 and 640×415. It compares add-on options with Settings pickers, checks the value column after scrolling and confirms that the saved region still says **Current** after moving down to EU. Review the full-screen and compact captures. All four category labels should fit. Pressing Up from the first add-on should highlight **Import ZIPs**. Back belongs in the footer. The last step selects **Exit launcher** and checks that the process stops without starting WoW. The script checks the Spoken preference and verifies that choosing a sign-in method did not start a game or write a password file. A missing build key in the fixture art log is expected. The [verification map](../.agents/skills/verify-armada/features/README.md) covers further journeys.
+
+The add-on update check uses disposable copies of Smart Graphics and Loot Sparkles with local release data. It turns off **Settings → Auto-update add-ons** and checks that **Play** skips both packages. A separate run turns updates back on after a previous opt-out. It checks that Respec backs up and updates the smaller package before the larger download times out. The test also covers a bad checksum and a failed connection. Each run must reach the Proton stub.
 
 ### Launcher artwork
 

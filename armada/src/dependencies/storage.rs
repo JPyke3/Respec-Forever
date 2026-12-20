@@ -63,14 +63,18 @@ impl Directory {
     }
 
     pub(super) fn parked_names(flavor: &Path) -> io::Result<BTreeSet<String>> {
+        Self::parked(flavor)?.map_or_else(
+            || Ok(BTreeSet::new()),
+            |parked| Ok(parked.index()?.into_keys().collect()),
+        )
+    }
+
+    pub(super) fn parked(flavor: &Path) -> io::Result<Option<Self>> {
         let flavor = open_directory(flavor)?;
         let Some(interface) = optional_directory(Self::child(&flavor, "Interface", false))? else {
-            return Ok(BTreeSet::new());
+            return Ok(None);
         };
-        optional_directory(Self::child(&interface, PARKED_ADDONS, false))?.map_or_else(
-            || Ok(BTreeSet::new()),
-            |parked| Ok(Self(parked).index()?.into_keys().collect()),
-        )
+        Ok(optional_directory(Self::child(&interface, PARKED_ADDONS, false))?.map(Self))
     }
 
     pub(super) fn reconcile_launch_addons(
@@ -168,6 +172,10 @@ impl Directory {
     /// at least [BACKUP_YOUNG] seconds old. Never touches anything but Respec's own
     /// `.dsf-backup-<folder>-<stamp>` directories. Returns the deleted names.
     pub(super) fn cap_backups(&self) -> io::Result<Vec<String>> {
+        self.cap_backups_for(None)
+    }
+
+    pub(super) fn cap_backups_for(&self, primary: Option<&str>) -> io::Result<Vec<String>> {
         let now = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap_or_default()
@@ -190,7 +198,7 @@ impl Directory {
             let Ok(stamp) = rest[cut + 1..].parse::<u64>() else {
                 continue;
             };
-            if folder.is_empty() {
+            if folder.is_empty() || primary.is_some_and(|name| !name.eq_ignore_ascii_case(folder)) {
                 continue;
             }
             groups.entry(fold(folder)).or_default().push((name, stamp));
@@ -231,6 +239,16 @@ impl Directory {
     }
 
     pub(super) fn backup(&self, removals: &BTreeMap<String, String>) -> io::Result<String> {
+        let primary = removals.keys().next().expect("a removal has a folder");
+        self.backup_and_publish(primary, removals, Vec::new())
+    }
+
+    fn backup_and_publish(
+        &self,
+        primary: &str,
+        removals: &BTreeMap<String, String>,
+        additions: Vec<(PathBuf, PathBuf)>,
+    ) -> io::Result<String> {
         for (name, owner) in removals {
             if !owns(&self.path().join(name), owner) {
                 return Err(io::Error::other(format!(
@@ -244,14 +262,12 @@ impl Directory {
         let moves: Vec<_> = removals
             .keys()
             .map(|name| (self.path().join(name), backup.path().join(name)))
+            .chain(additions)
             .collect();
         match move_all(&moves) {
             Ok(()) => {
                 let kept = backup.keep();
-                let renamed = self.path().join(backup_name(
-                    removals.keys().next().expect("a removal has a folder"),
-                    SystemTime::now(),
-                ));
+                let renamed = self.path().join(backup_name(primary, SystemTime::now()));
                 let path = match rename_new(&kept, &renamed) {
                     Ok(()) => renamed,
                     Err(_) => kept,
@@ -297,10 +313,41 @@ impl Stage {
         folders: &[(String, PathBuf)],
         owner: &str,
     ) -> io::Result<()> {
+        let moves = Self::publication(directory, folders, owner, &BTreeMap::new())?;
+        move_all(&moves).map_err(|error| {
+            error.rollback.map_or(error.cause, |rollback| {
+                io::Error::other(format!(
+                    "Installation was interrupted while moving an add-on back to staging. {rollback}"
+                ))
+            })
+        })
+    }
+
+    pub(super) fn replace(
+        &self,
+        directory: &Directory,
+        primary: &str,
+        folders: &[(String, PathBuf)],
+        owner: &str,
+        removals: &BTreeMap<String, String>,
+    ) -> io::Result<()> {
+        let moves = Self::publication(directory, folders, owner, removals)?;
+        directory.backup_and_publish(primary, removals, moves)?;
+        Ok(())
+    }
+
+    fn publication(
+        directory: &Directory,
+        folders: &[(String, PathBuf)],
+        owner: &str,
+        removals: &BTreeMap<String, String>,
+    ) -> io::Result<Vec<(PathBuf, PathBuf)>> {
         let index = directory.index()?;
         let mut moves = Vec::with_capacity(folders.len());
         for (name, source) in folders {
-            if index.contains_key(&fold(name)) {
+            if index.get(&fold(name)).is_some_and(
+                |names| !matches!(names.as_slice(), [existing] if removals.contains_key(existing)),
+            ) {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
                     format!("An existing copy of {name} was kept. Review your selection again."),
@@ -313,14 +360,7 @@ impl Stage {
                 .write_all(owner.as_bytes())?;
             moves.push((source.clone(), directory.path().join(name)));
         }
-        move_all(&moves).map_err(|error| {
-            // A failed rollback leaves only newly installed files in AddOns.
-            error.rollback.map_or(error.cause, |rollback| {
-                io::Error::other(format!(
-                    "Installation was interrupted while moving an add-on back to staging. {rollback}"
-                ))
-            })
-        })
+        Ok(moves)
     }
 }
 

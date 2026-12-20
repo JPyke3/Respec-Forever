@@ -31,6 +31,21 @@ pub(crate) struct Package {
 }
 
 impl Package {
+    pub(super) fn legacy_layout(&self) -> Option<(&'static str, &'static [&'static str])> {
+        LEGACY_LAYOUTS
+            .iter()
+            .find(|&&(primary, _, _)| primary == self.folders[0])
+            .map(|&(_, version, folders)| (version, folders))
+    }
+
+    pub(super) fn known_folders(&self) -> impl Iterator<Item = &'static str> {
+        let legacy_only = self
+            .legacy_layout()
+            .into_iter()
+            .flat_map(|(_, folders)| folders.iter().filter(|name| !self.folders.contains(name)));
+        self.folders.iter().chain(legacy_only).copied()
+    }
+
     pub(super) fn owner(&self) -> String {
         self.folders[0].to_ascii_lowercase()
     }
@@ -66,20 +81,52 @@ pub(crate) static QUESTIEDB: Package = Package {
     follow: None,
 };
 
+pub(super) const POLESTAR_LEGACY: &[&str] = &[
+    "Polestar",
+    "Polestar_Nav",
+    "Polestar_Arcade",
+    "Polestar_Codex",
+    "Polestar_FreeMode",
+    "Polestar_Guides",
+    "Polestar_Guides_Alliance",
+    "Polestar_Guides_Horde",
+    "Polestar_ItemDB",
+    "Polestar_Nav_EK",
+    "Polestar_Nav_Kalimdor",
+    "Polestar_Options",
+    "Polestar_QuestDB",
+    "Polestar_Skins",
+    "Polestar_deDE",
+    "Polestar_esES",
+    "Polestar_esMX",
+    "Polestar_frFR",
+    "Polestar_koKR",
+    "Polestar_ptBR",
+    "Polestar_ruRU",
+    "Polestar_zhCN",
+    "Polestar_zhTW",
+];
+
+pub(super) const LEGACY_LAYOUTS: &[(&str, &str, &[&str])] = &[
+    ("Polestar", "0.4.4.2", POLESTAR_LEGACY),
+    ("QuestTrail", "3.2.1", &["QuestTrail"]),
+];
+
 pub(crate) static POLESTAR: Package = Package {
     title: "Polestar",
-    version: "0.4.4.2",
+    version: "0.5.0.3",
     summary: "Quest guide and walking routes.",
     folders: &[
         "Polestar",
         "Polestar_Nav",
-        "Polestar_Arcade",
+        "Polestar_GroundTrail",
         "Polestar_Codex",
         "Polestar_FreeMode",
         "Polestar_Guides",
         "Polestar_Guides_Alliance",
         "Polestar_Guides_Horde",
         "Polestar_ItemDB",
+        "Polestar_Language",
         "Polestar_Nav_EK",
         "Polestar_Nav_Kalimdor",
         "Polestar_Options",
@@ -92,17 +139,18 @@ pub(crate) static POLESTAR: Package = Package {
         "Polestar_koKR",
         "Polestar_ptBR",
         "Polestar_ruRU",
+        "Polestar_trTR",
         "Polestar_zhCN",
         "Polestar_zhTW",
     ],
-    url: "https://github.com/fitzforge/polestar/releases/download/v0.4.4.2/Polestar-0.4.4.2.zip",
-    size: 96_185_201,
-    sha256: "def673c031fddb5f36ef5943f252b413b8376e4a2375759114ad10c421aab9ec",
+    url: "https://github.com/Polestar-Guides/polestar/releases/download/v0.5.0.3/Polestar-0.5.0.3.zip",
+    size: 117_752_571,
+    sha256: "3e93d21e389079b2a20cc92dd6e8c62ab5bc8fcd8a8b5f1aa7d8c4d549b52ba9",
     repair: true,
     preference: Some(OptionalAddon::Polestar),
     options: &[],
     follow: Some(Follow {
-        repo: "fitzforge/polestar",
+        repo: "Polestar-Guides/polestar",
         tag_prefix: "v",
         asset_prefix: "Polestar-",
         asset_suffix: ".zip",
@@ -146,7 +194,12 @@ pub(crate) static SPOKEN: Package = Package {
     repair: false,
     preference: None,
     options: &SPOKEN_OPTIONS,
-    follow: None,
+    follow: Some(Follow {
+        repo: "rusty-key/spoken-wow",
+        tag_prefix: "spoken/v",
+        asset_prefix: "Spoken-",
+        asset_suffix: ".zip",
+    }),
 };
 
 pub(crate) static SPOKEN_OPTIONS: [PackageOption; 2] = [
@@ -178,7 +231,12 @@ pub(crate) static SPOKEN_QUESTS: Package = Package {
     repair: false,
     preference: None,
     options: &[],
-    follow: None,
+    follow: Some(Follow {
+        repo: "rusty-key/spoken-wow",
+        tag_prefix: "quests-audio/v",
+        asset_prefix: "SpokenQuestsAudioAll-",
+        asset_suffix: ".zip",
+    }),
 };
 
 pub(crate) static SPOKEN_PLACES: Package = Package {
@@ -192,7 +250,12 @@ pub(crate) static SPOKEN_PLACES: Package = Package {
     repair: false,
     preference: None,
     options: &[],
-    follow: None,
+    follow: Some(Follow {
+        repo: "rusty-key/spoken-wow",
+        tag_prefix: "places-audio/v",
+        asset_prefix: "SpokenPlacesAudio-",
+        asset_suffix: ".zip",
+    }),
 };
 
 pub(crate) static SPOKEN_READABLES: Package = Package {
@@ -206,7 +269,12 @@ pub(crate) static SPOKEN_READABLES: Package = Package {
     repair: false,
     preference: None,
     options: &[],
-    follow: None,
+    follow: Some(Follow {
+        repo: "rusty-key/spoken-wow",
+        tag_prefix: "readables-audio/v",
+        asset_prefix: "SpokenReadablesAudio-",
+        asset_suffix: ".zip",
+    }),
 };
 
 pub(crate) static SPOKEN_BOSSES: Package = Package {
@@ -220,7 +288,12 @@ pub(crate) static SPOKEN_BOSSES: Package = Package {
     repair: false,
     preference: None,
     options: &[],
-    follow: None,
+    follow: Some(Follow {
+        repo: "rusty-key/spoken-wow",
+        tag_prefix: "bosses-audio/v",
+        asset_prefix: "SpokenBossesAudio-",
+        asset_suffix: ".zip",
+    }),
 };
 
 pub(crate) static MANNERS: Package = Package {
@@ -289,12 +362,24 @@ pub(crate) static LEVELSMITH: Package = Package {
 
 pub(crate) static QUESTTRAIL: Package = Package {
     title: "QuestTrail",
-    version: "3.2.1",
-    summary: "Learns where quests are taken and handed in; an arrow that plans your route.",
-    folders: &["QuestTrail"],
-    url: "https://mediafilez.forgecdn.net/files/9234/965/QuestTrail-3.2.1.zip",
-    size: 7_656_314,
-    sha256: "3e1c72b7a159d2d895d8bee46c059d49c02fe0d54e3098b4abe5342fd98ad8b2",
+    version: "4.9.1",
+    summary: "Learns where you accept and turn in quests and plans your route.",
+    folders: &[
+        "QuestTrail",
+        "QuestTrail_Banker",
+        "QuestTrail_Formulas",
+        "QuestTrail_Gathering",
+        "QuestTrail_NavGrid_DalaranCity",
+        "QuestTrail_NavGrid_EasternKingdoms",
+        "QuestTrail_NavGrid_EasternKingdomsPreserved",
+        "QuestTrail_NavGrid_HyjalCrater",
+        "QuestTrail_NavGrid_Kalimdor",
+        "QuestTrail_NavGrid_Valanaar",
+        "QuestTrail_QuestBook",
+    ],
+    url: "https://edge.forgecdn.net/files/10205/341/QuestTrail-4.9.1.zip",
+    size: 21_336_616,
+    sha256: "03115f243d096407c8df10d4534d216f082346d4450b73cec7636d4583aab5b7",
     repair: false,
     preference: None,
     options: &[],

@@ -8,7 +8,7 @@ use iced::Task;
 use super::Message;
 use crate::dependencies::{
     AddonChange, Inventory, Options, PACKAGES, Package, PackageState, Release, Removal, Review,
-    SPOKEN, SPOKEN_MODULES, fetch_release, install_managed,
+    SPOKEN, SPOKEN_MODULES, check_releases, install_managed,
 };
 use crate::launch::{Game, OptionalAddon, Settings};
 use crate::localization::tr;
@@ -123,6 +123,13 @@ pub(super) struct Manager {
     options_path: PathBuf,
     launch_addons: LaunchAddons,
     notices: BTreeMap<&'static str, Release>,
+    notice_cancel: Arc<AtomicBool>,
+}
+
+impl Drop for Manager {
+    fn drop(&mut self) {
+        self.notice_cancel.store(true, Ordering::Relaxed);
+    }
 }
 
 impl Manager {
@@ -156,6 +163,7 @@ impl Manager {
             options_path,
             launch_addons,
             notices: BTreeMap::new(),
+            notice_cancel: Arc::new(AtomicBool::new(false)),
         };
         if let Err(error) = &manager.session_lock {
             manager.issue = Some(error.clone());
@@ -172,19 +180,20 @@ impl Manager {
         let installed: Vec<_> = PACKAGES
             .into_iter()
             .chain(SPOKEN_MODULES)
-            .filter(|package| package.follow.is_some() && complete(self.inventory.package(package)))
+            .filter_map(|package| {
+                self.inventory
+                    .update_version(package)
+                    .cloned()
+                    .map(|version| (package, version))
+            })
             .collect();
         if installed.is_empty() {
             return Task::none();
         }
+        let cancel = Arc::clone(&self.notice_cancel);
         background(
             self.ticket,
-            move || {
-                Ok(installed
-                    .into_iter()
-                    .filter_map(|package| fetch_release(package).map(|release| (package, release)))
-                    .collect())
-            },
+            move || Ok(check_releases(installed, &cancel)),
             Event::Notices,
         )
     }
@@ -421,9 +430,10 @@ impl Manager {
     }
 
     fn notice(&self, package: &Package) -> Option<&Release> {
+        let installed = self.inventory.update_version(package)?;
         self.notices
             .get(package.folders[0])
-            .filter(|_| complete(self.inventory.package(package)))
+            .filter(|release| release.is_newer(installed))
     }
 
     pub(super) fn details(&self, item: Item) -> Vec<String> {
@@ -437,17 +447,26 @@ impl Manager {
                     tr("Existing copy. Manage it in WoW’s AddOns menu.").to_owned()
                 }
             };
-            let mut details = vec![format!("{}  ·  {}", package.version, installed)];
-            if self.inventory.is_parked(package) {
-                details[0] = format!("{}  ·  {}", package.version, tr("Parked"));
-            }
+            let parked = self.inventory.is_parked(package);
+            let installed = if parked {
+                tr("Parked").to_owned()
+            } else {
+                installed
+            };
+            let version = self.inventory.version(package).or_else(|| {
+                (status == PackageState::Missing && !parked).then_some(package.version)
+            });
+            let mut details = vec![version.map_or_else(
+                || installed.clone(),
+                |version| format!("{version}  ·  {installed}"),
+            )];
             if !package.summary.is_empty() {
                 details.push(tr(package.summary).to_owned());
             }
-            if let Some(release) = self.notice(package) {
-                details.push(release.notice(package));
+            if let (Some(release), Some(version)) = (self.notice(package), version) {
+                details.push(release.notice(package, version));
             }
-            if self.inventory.is_parked(package) {
+            if parked {
                 details.push(tr("Play once to restore the parked add-on folders.").to_owned());
             }
             return details;
@@ -550,19 +569,12 @@ impl Manager {
                 let item = *item;
                 let package = item.package().expect("options require a catalog package");
                 let option = &package.options[index];
-                let previous = self.options.get(package, option);
-                self.options.set(package, option, enabled);
-                let next = match self.options.write(&self.options_path) {
-                    Ok(()) => {
-                        self.feedback = None;
-                        !enabled
-                    }
-                    Err(error) => {
-                        self.options.set(package, option, previous);
-                        self.feedback = Some(format!("Could not save add-on options. {error}"));
-                        enabled
-                    }
-                };
+                self.feedback = self
+                    .options
+                    .set(&self.options_path, package, option, enabled)
+                    .err()
+                    .map(|error| format!("Could not save add-on options. {error}"));
+                let next = !self.options.get(package, option);
                 self.change_phase(Phase::Detail(item), Some(Command::SetOption(index, next)));
                 Task::none()
             }
@@ -829,6 +841,56 @@ mod tests {
             .unwrap();
         assert_eq!(addon.label, "Quest Notes  ·  Forever (QuestNotes)");
         assert_eq!(addon.value.as_deref(), Some("2.4"));
+    }
+
+    #[test]
+    fn catalog_update_notice_displays_the_installed_version_with_automatic_updates_off() {
+        let temp = tempfile::tempdir().unwrap();
+        let game = game(temp.path());
+        let (index, package) = PACKAGES
+            .into_iter()
+            .enumerate()
+            .find(|(_, package)| package.title == "QuestTrail")
+            .unwrap();
+        let folder = game.flavor().join("Interface/AddOns/QuestTrail");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join(".dsf-addon-owner"), "questtrail").unwrap();
+        fs::write(
+            folder.join("QuestTrail_Camelot.toc"),
+            "## Interface: 16001\n## Version: v3.2.1\n",
+        )
+        .unwrap();
+        let options_path = temp.path().join("options.json");
+        Options::set_auto_update(&options_path, false).unwrap();
+        let mut manager = Manager::new(
+            &game,
+            options_path,
+            LaunchAddons::default(),
+            1,
+            Ok(tempfile::tempfile().unwrap()),
+        );
+        let installed = manager.inventory.update_version(package).unwrap().clone();
+        let release = check_releases(vec![(package, installed)], &AtomicBool::new(false));
+        let _ = manager.update(manager.ticket, Event::Notices(Ok(release)), &game);
+        assert_eq!(
+            manager.item_control(Item::Catalog(index)).value.as_deref(),
+            Some("Update available 4.9.1")
+        );
+        assert_eq!(
+            manager.details(Item::Catalog(index)),
+            [
+                "v3.2.1  ·  Installed by Respec",
+                package.summary,
+                "A newer version is out: QuestTrail 4.9.1 (you have v3.2.1).",
+            ]
+        );
+        let _ = manager.activate(Command::Open(Item::Catalog(index)), &game);
+        assert!(
+            manager
+                .controls()
+                .iter()
+                .all(|control| !matches!(control.input.command, Command::SetOption(..)))
+        );
     }
 
     #[test]

@@ -49,13 +49,23 @@ Press the button shown for **Back** or tap the prompt at the bottom to return on
 
 To quit without starting WoW, select **Game → Exit launcher**. From **Play**, press **Up** once to reach it. Pressing **Back** on the Game menu keeps the launcher open. **Exit launcher** is also available during first-time setup and on game startup errors.
 
-Use **Game → Choose folder** to switch clients. **Update** appears here for managed installations. **Settings** contains graphics, Proton version, game region and the controls for Respec enhancements. Open a setting to see its choices. **Current** marks the saved choice. Follow the button hints at the bottom to confirm or go back without saving.
+Use **Game → Choose folder** to switch clients. **Update** appears here for managed installations. **Settings** contains graphics, Proton version, game region and Respec enhancements. For WoW Forever, it also includes **Auto-update add-ons**. Open a setting to see its choices. **Current** marks the saved choice. Follow the button hints at the bottom to confirm or go back without saving.
 
 The launcher fetches the WoW Forever background and icons from Blizzard. The WoW Forever crest marks **Game**. The spellbook opens **Add-ons** and the gear opens **Settings**. When you open a detail, its category stays lit and the arrows disappear until you return. Cached artwork works offline. If a download fails, the launcher shows a small gold-rimmed symbol in place of each missing icon. If the background is missing, the launcher looks for a painting in the local game files.
 
 During updates and startup, **Game** stays highlighted. A moving gold light means the launcher is waiting for the next status report. A percentage appears when the current step reports its progress.
 
 **Add-ons** opens the manager for the selected client. On WoW Forever, select a package to check its size and status, install or repair it, or change its options. Spoken has two speech controls and optional audio packs. Highlight a pack to see its version and download size or installation status below the list. Respec applies the speech controls at launch. To add your own packages, choose **Import ZIPs…**, select trusted archives in the system file picker, review the folders and confirm. The picker may need touch. Removal moves Respec-owned folders to a backup and leaves account and character data in place. **B** cancels a removal or returns to the previous selection. In the companion, **Settings → General → Polestar companion** only changes visibility.
+
+To turn off updates for all catalog add-ons and Spoken audio packs, open **Settings → Auto-update add-ons** and select **Off**. Respec skips the update check when you press **Play**. You can still see available versions in **Add-ons**.
+
+Automatic updates are on by default, even when Respec enhancements are off. If you turned off updates for any add-on in an earlier build, the global switch starts at **Off**. Turn it on to update all eligible add-ons.
+
+When you press **Play** with automatic updates on, Respec checks GitHub for stable releases of Polestar, Spoken, its installed audio packs, Manners, Loot Sparkles, Smart Graphics, and LevelSmith. QuestTrail updates when Respec ships a newer catalog version.
+
+Respec downloads smaller updates first. All automatic downloads share a two-minute window on each launch. Some audio packs exceed 1 GB. If a download times out, Respec keeps your copy and tries again the next time you play. Respec leaves manual installs, imported ZIPs, and incomplete packages alone.
+
+Respec checks each download’s size, SHA-256 checksum, and add-on folders before it replaces your copy. It keeps the previous version in a hidden backup folder under `Interface/AddOns`. If the check or download fails, you can still play with your installed version.
 
 **Battle.net** offers three choices for WoW Forever.
 

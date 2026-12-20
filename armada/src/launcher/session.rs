@@ -60,6 +60,10 @@ impl Paths {
         self.config.join("settings.json")
     }
 
+    pub(super) fn addon_options(&self) -> PathBuf {
+        self.config.join("addon-options.json")
+    }
+
     pub(super) fn create_storage(&self) -> Result<(), String> {
         for directory in [&self.data, &self.config, &self.state] {
             DirBuilder::new()
@@ -398,6 +402,15 @@ pub(super) fn setup(
             preparation.enhancements,
         )?;
         if game.product == "wowf" {
+            if let Err(error) = crate::dependencies::update_dependencies(
+                game.flavor(),
+                &paths.addon_options(),
+                cancel,
+                &progress,
+            ) {
+                check_cancelled()?;
+                eprintln!("Add-on updates could not be checked. {error}");
+            }
             if let Err(error) = crate::dependencies::install_dependencies(
                 game.flavor(),
                 settings.polestar,
