@@ -15,10 +15,11 @@ Use Linux with Bash, Git, Xvfb, xauth, mcookie, dbus-run-session, Python 3, xdot
 cargo build --locked --release --manifest-path armada/Cargo.toml
 .agents/skills/verify-armada/scripts/session launcher
 .agents/skills/verify-armada/scripts/session launcher-ready
+.agents/skills/verify-armada/scripts/session launcher-forever
 .agents/skills/verify-armada/scripts/session companion
 ```
 
-Run one session at a time. Each opens a shell with `armada-ui` on `PATH`. Use `launcher` for empty-profile setup, `launcher-ready` for Play and optional Battle.net login, or `companion` for a windowed companion with an empty `Logs/` directory.
+Run one session at a time. Each opens a shell with `armada-ui` on `PATH`. Use `launcher` for empty-profile setup, `launcher-ready` for Play and optional Battle.net login, `launcher-forever` for the WoW Forever ready profile and the prelaunch script, or `companion` for a windowed companion with an empty `Logs/` directory.
 
 Each session owns its X display, session bus, home directory, and XDG directories. The ready profile uses an empty game executable and a Proton stub that exits with status 125 when you select **Play**. **Install directly** still contacts the Blizzard downloader. Use the [physical Thor procedure](features/local-play.md) for live installation or play.
 
@@ -50,7 +51,8 @@ Run `armada-ui doctor` inside each session before driving it. It checks for the 
 After Doctor, check the first prompt. Use `armada-ui snapshot` to capture it.
 
 - `launcher` runs the startup check and shows **Where is WoW Forever?**
-- `launcher-ready` runs the startup checks and shows **Play WoW Forever**, with **Play** focused and **Battle.net login** available.
+- `launcher-ready` runs the startup checks and shows **Game**, with **Play** focused. **Battle.net** is the category for sign-in.
+- `launcher-forever` runs the startup checks and shows **Game**, with **Play** focused. **Settings** includes **Auto-update add-ons**.
 - `companion` shows a static, dim Respec logo until the first world record arrives
 
 ## Drive

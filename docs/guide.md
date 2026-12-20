@@ -18,7 +18,7 @@ Download and read the installer in a terminal.
 
 ```sh
 curl -fL --proto '=https' -o install-wow-proton.sh \
-    https://raw.githubusercontent.com/JPyke3/DS-Forever-armada/main/armada/install-wow-proton.sh &&
+    https://raw.githubusercontent.com/JPyke3/Respec-Forever/main/armada/install-wow-proton.sh &&
     less install-wow-proton.sh
 ```
 
@@ -36,7 +36,7 @@ Select **proton-11.0-2e-arm64-fix** in **Proton version** to use this build. If 
 
 If you already use DS Forever Armada, keep the AppImage at the same path so your Steam shortcut still works. Respec reuses the game folder, Proton prefix, settings, and saved login. There is no need to move your files.
 
-1. Download `Respec-Forever-aarch64.AppImage` from [Releases](https://github.com/JPyke3/DS-Forever-armada/releases).
+1. Download `Respec-Forever-aarch64.AppImage` from [Releases](https://github.com/JPyke3/Respec-Forever/releases).
 2. Make the AppImage executable in your file manager or run `chmod +x Respec-Forever-*.AppImage`. Open it.
 3. On first launch, select **US**, **EU**, **Korea**, or **Taiwan**. Choose **Install directly**, or choose the folder containing `.build.info`, `Data/`, and `_forever_/Wow-arm64.exe`.
 4. When the checks finish, **Game → Play** has focus. Press the button shown for **Select** to play or use the D-pad to configure this client first.
