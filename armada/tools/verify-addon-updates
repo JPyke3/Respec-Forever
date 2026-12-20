@@ -21,6 +21,7 @@ data = io.BytesIO()
 with zipfile.ZipFile(data, "w") as archive:
     archive.writestr(zipfile.ZipInfo("ForeverSmartGraphics/ForeverSmartGraphics.toc"), "## Interface: 16001\n## Version: v1.2.0\n")
 payload = data.getvalue()
+evidence = Path(os.environ["ARMADA_EVIDENCE"])
 if url.startswith(f"https://api.github.com/repos/{repo}/releases"):
     if os.environ["RESULT"] == "offline":
         sys.exit(7)
@@ -31,8 +32,15 @@ if url.startswith(f"https://api.github.com/repos/{repo}/releases"):
         {"name": name, "browser_download_url": asset, "digest": "sha256:" + digest, "size": len(payload)}
     ]}]))
 elif url == asset:
-    Path(os.environ["ARMADA_EVIDENCE"], "download").touch()
+    (evidence / "download").touch()
     sys.stdout.buffer.write(payload)
+elif url.startswith("https://api.github.com/repos/svengabr/ForeverLootSparkles/releases"):
+    print(json.dumps([{"tag_name": "v2.3.0", "draft": False, "prerelease": False, "assets": [
+        {"name": "ForeverLootSparkles-v2.3.0-forever.zip", "digest": "sha256:" + "a" * 64, "size": 4096}
+    ]}]))
+elif url.endswith("/ForeverLootSparkles-v2.3.0-forever.zip"):
+    (evidence / "larger-download").write_text("second" if (evidence / "download").exists() else "first")
+    sys.exit(28)
 else:
     sys.exit(7)
 PY
@@ -52,6 +60,11 @@ addon="$addons/ForeverSmartGraphics"
 mkdir -p "$addon"
 printf %s foreversmartgraphics > "$addon/.dsf-addon-owner"
 printf '## Interface: 16001\n## Version: v1.1.0\n' > "$addon/ForeverSmartGraphics.toc"
+if [[ $RESULT == update ]]; then
+    mkdir "$addons/ForeverLootSparkles"
+    printf %s foreverlootsparkles > "$addons/ForeverLootSparkles/.dsf-addon-owner"
+    printf '## Interface: 16001\n## Version: v2.2.0\n' > "$addons/ForeverLootSparkles/ForeverLootSparkles.toc"
+fi
 sleep 2
 armada-ui snapshot ready
 xdotool windowfocus "$(armada-ui window)"
@@ -76,6 +89,8 @@ for ((attempt=0;attempt<100;attempt++)); do
 done
 grep -q 'Starting World of Warcraft with Proton' "$ARMADA_EVIDENCE/app.log"
 if [[ $RESULT == update ]]; then
+    grep -Fxq second "$ARMADA_EVIDENCE/larger-download"
+    grep -Fxq '## Version: v2.2.0' "$addons/ForeverLootSparkles/ForeverLootSparkles.toc"
     grep -Fxq '## Version: v1.2.0' "$addon/ForeverSmartGraphics.toc"
     grep -Fxq '## Version: v1.1.0' "$addons"/.dsf-backup-*/ForeverSmartGraphics/ForeverSmartGraphics.toc
 else
