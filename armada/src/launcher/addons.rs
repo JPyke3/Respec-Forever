@@ -315,13 +315,6 @@ impl Manager {
                         }
                     }
                     for (index, option) in package.options.iter().enumerate() {
-                        if package
-                            .update_option()
-                            .is_some_and(|auto| std::ptr::eq(auto, option))
-                            && self.inventory.update_version(package).is_none()
-                        {
-                            continue;
-                        }
                         let enabled = self.options.get(package, option);
                         let mut toggle = control(Command::SetOption(index, !enabled), option.title);
                         toggle.value = Some(tr(if enabled { "On" } else { "Off" }).to_owned());
@@ -576,19 +569,12 @@ impl Manager {
                 let item = *item;
                 let package = item.package().expect("options require a catalog package");
                 let option = &package.options[index];
-                let previous = self.options.get(package, option);
-                self.options.set(package, option, enabled);
-                let next = match self.options.write(&self.options_path) {
-                    Ok(()) => {
-                        self.feedback = None;
-                        !enabled
-                    }
-                    Err(error) => {
-                        self.options.set(package, option, previous);
-                        self.feedback = Some(format!("Could not save add-on options. {error}"));
-                        enabled
-                    }
-                };
+                self.feedback = self
+                    .options
+                    .set(&self.options_path, package, option, enabled)
+                    .err()
+                    .map(|error| format!("Could not save add-on options. {error}"));
+                let next = !self.options.get(package, option);
                 self.change_phase(Phase::Detail(item), Some(Command::SetOption(index, next)));
                 Task::none()
             }
@@ -858,7 +844,7 @@ mod tests {
     }
 
     #[test]
-    fn catalog_update_notice_displays_the_installed_version() {
+    fn catalog_update_notice_displays_the_installed_version_with_automatic_updates_off() {
         let temp = tempfile::tempdir().unwrap();
         let game = game(temp.path());
         let (index, package) = PACKAGES
@@ -874,9 +860,11 @@ mod tests {
             "## Interface: 16001\n## Version: v3.2.1\n",
         )
         .unwrap();
+        let options_path = temp.path().join("options.json");
+        Options::set_auto_update(&options_path, false).unwrap();
         let mut manager = Manager::new(
             &game,
-            temp.path().join("options.json"),
+            options_path,
             LaunchAddons::default(),
             1,
             Ok(tempfile::tempfile().unwrap()),
@@ -895,6 +883,13 @@ mod tests {
                 package.summary,
                 "A newer version is out: QuestTrail 4.9.1 (you have v3.2.1).",
             ]
+        );
+        let _ = manager.activate(Command::Open(Item::Catalog(index)), &game);
+        assert!(
+            manager
+                .controls()
+                .iter()
+                .all(|control| !matches!(control.input.command, Command::SetOption(..)))
         );
     }
 

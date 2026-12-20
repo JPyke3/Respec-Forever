@@ -272,15 +272,54 @@ fn addon_options_round_trip_and_keep_defaults() {
     let mut options = Options::default();
     assert!(options.get(&SPOKEN, stop_close));
     assert!(!options.get(&SPOKEN, stop_accept));
-    options.set(&SPOKEN, stop_close, false);
-    options.set(&SPOKEN, stop_accept, true);
-    options.write(&path).unwrap();
+    options.set(&path, &SPOKEN, stop_close, false).unwrap();
+    options.set(&path, &SPOKEN, stop_accept, true).unwrap();
 
     let read = Options::read(&path).unwrap();
     assert!(!read.get(&SPOKEN, stop_close));
     assert!(read.get(&SPOKEN, stop_accept));
+    assert!(read.auto_update());
     let missing = Options::read(&temp.path().join("none.json")).unwrap();
     assert!(missing.get(&SPOKEN, stop_close));
+    assert!(missing.auto_update());
+}
+
+#[test]
+fn global_addon_updates_override_legacy_choices_and_preserve_other_options() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("addon-options.json");
+    let legacy = br#"{
+        "retired-addon.auto_update": false,
+        "spoken.auto_update": true,
+        "spoken.stop_close": false
+    }"#;
+    fs::write(&path, legacy).unwrap();
+    let options = Options::read(&path).unwrap();
+    let mut spoken_options = Options::read(&path).unwrap();
+    assert!(!options.auto_update());
+    assert_eq!(fs::read(&path).unwrap(), legacy.as_slice());
+
+    Options::set_auto_update(&path, true).unwrap();
+    spoken_options
+        .set(&path, &SPOKEN, &SPOKEN.options[1], true)
+        .unwrap();
+    assert!(spoken_options.auto_update());
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(
+        saved,
+        serde_json::json!({
+            "auto_update": true,
+            "retired-addon.auto_update": false,
+            "spoken.auto_update": true,
+            "spoken.stop_close": false,
+            "spoken.stop_accept": true,
+        })
+    );
+
+    fs::write(&path, br#"{"spoken.auto_update":true}"#).unwrap();
+    assert!(Options::read(&path).unwrap().auto_update());
+    Options::set_auto_update(&path, false).unwrap();
+    assert!(!Options::read(&path).unwrap().auto_update());
 }
 
 #[test]
@@ -446,11 +485,7 @@ fn automatic_updates_skip_incomplete_external_ambiguous_parked_and_disabled_sets
     fs::remove_dir_all(parked).unwrap();
     assert!(eligible());
     let path = temp.path().join("addon-options.json");
-    let mut options = Options::default();
-    let automatic = package.update_option().unwrap();
-    assert!(options.get(package, automatic));
-    options.set(package, automatic, false);
-    options.write(&path).unwrap();
+    Options::set_auto_update(&path, false).unwrap();
     update_dependencies(flavor, &path, &AtomicBool::new(false), &|_| {
         panic!("an opted-out install must not start a Play-time update check");
     })
@@ -459,6 +494,30 @@ fn automatic_updates_skip_incomplete_external_ambiguous_parked_and_disabled_sets
         Inventory::read(&game).unwrap().version(package),
         Some("v1.3")
     );
+}
+
+#[test]
+fn play_skips_addon_scanning_when_updates_are_off_or_unreadable() {
+    let temp = tempfile::tempdir().unwrap();
+    let game = game(temp.path());
+    let flavor = game.flavor();
+    fs::write(flavor.join("Interface"), "not a directory").unwrap();
+    let path = temp.path().join("addon-options.json");
+    let update = || {
+        update_dependencies(flavor, &path, &AtomicBool::new(false), &|_| {
+            panic!("must not check for updates")
+        })
+    };
+    fs::write(&path, br#"{"old-addon.auto_update":false}"#).unwrap();
+    assert!(update().is_ok());
+    fs::write(&path, b"{").unwrap();
+    assert_eq!(update().unwrap_err().kind(), io::ErrorKind::Other);
+    fs::write(
+        &path,
+        br#"{"auto_update":true,"old-addon.auto_update":false}"#,
+    )
+    .unwrap();
+    assert_eq!(update().unwrap_err().kind(), io::ErrorKind::NotADirectory);
 }
 
 #[test]
@@ -488,7 +547,7 @@ fn polestar_upgrades_the_legacy_layout_and_backs_up_all_old_folders() {
     let cancel = AtomicBool::new(false);
     let directory = Directory::open(flavor, false).unwrap();
     let installed = Installed::read(package, &directory, &directory.index().unwrap());
-    let version = installed.update_version(package, &directory).unwrap();
+    let version = installed.update_version(&directory).unwrap();
     let stage = directory.stage().unwrap();
     let zip = stage.path().join("download.zip");
     files.push(("Foreign/Foreign.toc", &archive_version));

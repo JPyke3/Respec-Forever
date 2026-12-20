@@ -22,6 +22,7 @@ use regex::Regex;
 use crate::appearance::{Appearance, Presentation};
 use crate::appimage::{self, AppImage, RestartNotice};
 use crate::companion::controller::Display as ControllerDisplay;
+use crate::dependencies::Options;
 use crate::keyring::LoginChange;
 use crate::launch::{
     self, EnhancementSlot, Game, LaunchChoice, LaunchPreferences, LoginCredentials, PlayDisplay,
@@ -137,6 +138,7 @@ enum Action {
     Experimental,
     Pick(Setting),
     Region(Region),
+    AddonAutoUpdate(bool),
     ProtonVersion,
     ProtonChoice(Option<usize>),
     Enhancements(bool),
@@ -267,6 +269,7 @@ enum Setting {
     RenderScale,
     Enhancements,
     Region,
+    AddonAutoUpdate,
 }
 
 struct ProtonPicker {
@@ -372,6 +375,7 @@ struct Launcher {
     region: Option<Region>,
     region_selected: bool,
     enhancements: bool,
+    addon_auto_update: Result<bool, String>,
     settings_error: Option<String>,
     polestar: bool,
     smart_graphics: bool,
@@ -491,6 +495,7 @@ impl Launcher {
                     .as_ref()
                     .is_some_and(|settings| settings.region_selected),
             enhancements,
+            addon_auto_update: Ok(true),
             settings_error: None,
             polestar: stored.as_ref().is_some_and(|settings| settings.polestar),
             smart_graphics: stored
@@ -894,7 +899,20 @@ impl Launcher {
                 self.show(Page::Ready);
                 self.configure_login();
             }
-            Category::Settings => self.show(self.settings_root()),
+            Category::Settings => {
+                if self
+                    .ready_game
+                    .as_ref()
+                    .is_some_and(|game| game.product == "wowf")
+                {
+                    self.addon_auto_update = Options::read(&self.paths.addon_options())
+                        .map(|options| options.auto_update())
+                        .map_err(|error| {
+                            format!("{} {error}", tr("Could not read add-on options."))
+                        });
+                }
+                self.show(self.settings_root());
+            }
         }
         view::reveal_focus()
     }
@@ -1169,6 +1187,22 @@ impl Launcher {
                 self.region_selected = true;
                 Task::none()
             }
+            Action::AddonAutoUpdate(enabled) => {
+                let save = || {
+                    let _session_lock = self.paths.lock_session()?;
+                    Options::set_auto_update(&self.paths.addon_options(), enabled).map_err(
+                        |error| format!("{} {error}", tr("Could not save add-on options.")),
+                    )
+                };
+                match save() {
+                    Ok(()) => {
+                        self.addon_auto_update = Ok(enabled);
+                        self.return_from_settings();
+                    }
+                    Err(error) => self.settings_error = Some(error),
+                }
+                Task::none()
+            }
             Action::ProtonVersion => {
                 let return_error = match &self.page {
                     Page::RuntimeFailed(error) => Some(error.clone()),
@@ -1254,7 +1288,7 @@ impl Launcher {
         };
         let manager = addons::Manager::new(
             game,
-            self.paths.config.join("addon-options.json"),
+            self.paths.addon_options(),
             addons::LaunchAddons {
                 polestar: self.polestar,
                 smart_graphics: self.smart_graphics,
@@ -1403,7 +1437,7 @@ impl Launcher {
                 )
             }
             Page::Settings(SettingsPage::Picker(
-                setting @ (Setting::Region | Setting::Enhancements),
+                setting @ (Setting::Region | Setting::Enhancements | Setting::AddonAutoUpdate),
             )) => (self.settings_root(), Action::Pick(*setting)),
             Page::Settings(SettingsPage::Picker(setting)) => (
                 Page::Settings(SettingsPage::Graphics),
@@ -2077,6 +2111,77 @@ mod tests {
     }
 
     #[test]
+    fn automatic_addon_updates_follow_the_saved_choice_and_restore_focus() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut launcher = ready(dir.path());
+        let path = launcher.paths.addon_options();
+        let legacy = br#"{"polestar.auto_update":false,"spoken.stop_accept":true}"#;
+        fs::write(&path, legacy).unwrap();
+        let picker = Action::Pick(Setting::AddonAutoUpdate);
+
+        assert_eq!(
+            navigate(&mut launcher, &[Left, Down, Down, Down]),
+            Action::Pick(Setting::Region)
+        );
+        assert_eq!(
+            navigate(&mut launcher, &[Down, Accept]),
+            Action::AddonAutoUpdate(false)
+        );
+        assert_eq!(
+            view::actions(&launcher),
+            [
+                Action::AddonAutoUpdate(false),
+                Action::AddonAutoUpdate(true)
+            ]
+        );
+        assert_eq!(navigate(&mut launcher, &[Down, Back]), picker);
+        assert_eq!(fs::read(&path).unwrap(), legacy.as_slice());
+
+        let session = launcher.paths.lock_session().unwrap();
+        assert_eq!(
+            navigate(&mut launcher, &[Accept, Down, Accept]),
+            Action::AddonAutoUpdate(true)
+        );
+        assert!(launcher.settings_error.is_some());
+        assert_eq!(fs::read(&path).unwrap(), legacy.as_slice());
+        drop(session);
+        assert_eq!(navigate(&mut launcher, &[Accept]), picker);
+        assert!(launcher.settings_error.is_none());
+
+        let mut launcher = ready(dir.path());
+        assert_eq!(
+            navigate(&mut launcher, &[Left, Up, Accept]),
+            Action::AddonAutoUpdate(true)
+        );
+        assert_eq!(navigate(&mut launcher, &[Up, Accept]), picker);
+        assert!(!Options::read(&path).unwrap().auto_update());
+    }
+
+    #[test]
+    fn automatic_addon_updates_leave_malformed_preferences_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut launcher = ready(dir.path());
+        let path = launcher.paths.addon_options();
+        fs::write(&path, b"{").unwrap();
+        let picker = Action::Pick(Setting::AddonAutoUpdate);
+        assert_eq!(
+            navigate(&mut launcher, &[Left, Up, Accept]),
+            Action::AddonAutoUpdate(false)
+        );
+        assert_eq!(
+            navigate(&mut launcher, &[Down, Accept]),
+            Action::AddonAutoUpdate(true)
+        );
+        assert!(launcher.settings_error.is_some());
+        assert_eq!(fs::read(&path).unwrap(), b"{");
+        assert_eq!(navigate(&mut launcher, &[Back]), picker);
+        assert_eq!(
+            navigate(&mut launcher, &[Accept]),
+            Action::AddonAutoUpdate(false)
+        );
+    }
+
+    #[test]
     fn single_screen_enhancements_are_opt_in_and_restore_focus_after_back_or_save() {
         let dir = tempfile::tempdir().unwrap();
         let launcher = ready_with_displays(dir.path(), 1, None);
@@ -2274,7 +2379,7 @@ mod tests {
         let mut launcher = ready(dir.path());
         assert_eq!(
             navigate(&mut launcher, &[Left, Up]),
-            Action::Pick(Setting::Region)
+            Action::Pick(Setting::AddonAutoUpdate)
         );
         assert_eq!(
             navigate(&mut launcher, &[Down, Accept]),

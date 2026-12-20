@@ -63,12 +63,12 @@ struct PackageEntry {
     updatable: Option<Version>,
 }
 
-/// Per-add-on settings (the player's own choices, one key per add-on option). Lives beside the
-/// companion settings so both stay under the config directory's lock discipline.
 #[derive(Debug, Default)]
 pub(crate) struct Options(BTreeMap<String, bool>);
 
 impl Options {
+    const AUTO_UPDATE: &str = "auto_update";
+
     pub(crate) fn read(path: &Path) -> io::Result<Self> {
         match fs::read(path) {
             Ok(bytes) => serde_json::from_slice(&bytes)
@@ -79,7 +79,20 @@ impl Options {
         }
     }
 
-    pub(crate) fn write(&self, path: &Path) -> io::Result<()> {
+    pub(crate) fn auto_update(&self) -> bool {
+        self.0.get(Self::AUTO_UPDATE).copied().unwrap_or_else(|| {
+            !self
+                .0
+                .iter()
+                .any(|(key, enabled)| !enabled && key.ends_with(".auto_update"))
+        })
+    }
+
+    pub(crate) fn set_auto_update(path: &Path, enabled: bool) -> io::Result<()> {
+        Self::save(path, Self::AUTO_UPDATE.to_owned(), enabled).map(|_| ())
+    }
+
+    fn save(path: &Path, key: String, value: bool) -> io::Result<Self> {
         let directory = path.parent().expect("add-on options path has a directory");
         fs::create_dir_all(directory)?;
         let lock = OpenOptions::new()
@@ -88,12 +101,14 @@ impl Options {
             .truncate(false)
             .open(path.with_extension("lock"))?;
         lock.lock()?;
+        let mut options = Self::read(path)?;
+        options.0.insert(key, value);
         let mut file = tempfile::NamedTempFile::new_in(directory)?;
-        serde_json::to_writer(&mut file, &self.0).map_err(|error| io::Error::other(error))?;
+        serde_json::to_writer(&mut file, &options.0).map_err(|error| io::Error::other(error))?;
         file.write_all(b"\n")?;
         file.as_file().sync_all()?;
         file.persist(path)?;
-        Ok(())
+        Ok(options)
     }
 
     pub(crate) fn get(&self, package: &Package, option: &PackageOption) -> bool {
@@ -103,8 +118,15 @@ impl Options {
             .unwrap_or(option.default)
     }
 
-    pub(crate) fn set(&mut self, package: &Package, option: &PackageOption, value: bool) {
-        self.0.insert(Self::key(package, option), value);
+    pub(crate) fn set(
+        &mut self,
+        path: &Path,
+        package: &Package,
+        option: &PackageOption,
+        value: bool,
+    ) -> io::Result<()> {
+        *self = Self::save(path, Self::key(package, option), value)?;
+        Ok(())
     }
 
     fn key(package: &Package, option: &PackageOption) -> String {
@@ -164,7 +186,7 @@ impl Inventory {
         for package in PACKAGES.into_iter().chain(SPOKEN_MODULES) {
             let installed = Installed::read(package, &directory, &index);
             let updatable = (!inventory.is_parked(package))
-                .then(|| installed.update_version(package, &directory))
+                .then(|| installed.update_version(&directory))
                 .flatten();
             let state = installed.state();
             let version = installed
@@ -530,8 +552,7 @@ impl Installed {
             && (self.repairable || self.missing.len() == self.folders.len())
     }
 
-    fn update_version(&self, package: &Package, directory: &Directory) -> Option<Version> {
-        package.update_option()?;
+    fn update_version(&self, directory: &Directory) -> Option<Version> {
         if self.unexpected || self.state() != PackageState::Owned {
             return None;
         }
@@ -659,7 +680,9 @@ pub(crate) fn update_dependencies(
     progress: &impl Fn(&str),
 ) -> io::Result<()> {
     check_cancel(cancel)?;
-    let options = Options::read(options_path)?;
+    if !Options::read(options_path)?.auto_update() {
+        return Ok(());
+    }
     let Some(directory) = open_existing(flavor)? else {
         return Ok(());
     };
@@ -668,15 +691,10 @@ pub(crate) fn update_dependencies(
     let installed: Vec<_> = PACKAGES
         .into_iter()
         .chain(SPOKEN_MODULES)
-        .filter(|package| {
-            package
-                .update_option()
-                .is_some_and(|option| options.get(package, option))
-                && !is_parked(package, &parked)
-        })
+        .filter(|package| !is_parked(package, &parked))
         .filter_map(|package| {
             Installed::read(package, &directory, &index)
-                .update_version(package, &directory)
+                .update_version(&directory)
                 .map(|version| (package, version))
         })
         .collect();
@@ -713,7 +731,7 @@ fn update_package(
     check_parked(flavor, package)?;
     let directory = Directory::open(flavor, false)?;
     let installed = Installed::read(package, &directory, &directory.index()?);
-    let Some(version) = installed.update_version(package, &directory) else {
+    let Some(version) = installed.update_version(&directory) else {
         return Ok(false);
     };
     if !release.is_newer(&version) {
@@ -761,7 +779,7 @@ fn publish_update(
     check_parked(flavor, package)?;
     let now = Installed::read(package, &directory, &directory.index()?);
     if now.owned != installed.owned
-        || now.update_version(package, &directory).as_ref() != Some(version)
+        || now.update_version(&directory).as_ref() != Some(version)
         || !release.is_newer(version)
     {
         return Ok(false);

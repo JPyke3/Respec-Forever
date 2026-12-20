@@ -17,6 +17,7 @@ impl Setting {
             Self::RenderScale => "3D render scale",
             Self::Region => "Game region",
             Self::Enhancements => "Respec enhancements",
+            Self::AddonAutoUpdate => "Auto-update add-ons",
         }
     }
 
@@ -54,18 +55,23 @@ impl Setting {
                     })
                     .collect();
             }
-            Self::Enhancements => {
-                return [("Off", false), ("On", true)]
-                    .into_iter()
-                    .map(|(label, enabled)| {
-                        Entry::new(label, Action::Enhancements(enabled))
-                            .current(launcher.enhancements == enabled)
-                    })
-                    .collect();
+            Self::Enhancements => return toggle(Action::Enhancements, launcher.enhancements),
+            Self::AddonAutoUpdate => {
+                return toggle(
+                    Action::AddonAutoUpdate,
+                    matches!(launcher.addon_auto_update, Ok(true)),
+                );
             }
         };
         choices.iter().copied().map(option).collect()
     }
+}
+
+fn toggle(action: fn(bool) -> Action, current: bool) -> Vec<Entry<'static>> {
+    [("Off", false), ("On", true)]
+        .into_iter()
+        .map(|(label, enabled)| Entry::new(label, action(enabled)).current(current == enabled))
+        .collect()
 }
 
 fn proton_name(directory: &Path) -> Cow<'_, str> {
@@ -95,7 +101,7 @@ pub(super) fn rows<'a>(launcher: &Launcher, page: &'a SettingsPage) -> Vec<Entry
                     .as_deref()
                     .map_or_else(|| tr("Automatic").into(), proton_name),
             );
-            vec![
+            let mut rows = vec![
                 Entry::new("Graphics", Action::Graphics),
                 version,
                 match launcher.displays.enhancement_slot() {
@@ -103,7 +109,15 @@ pub(super) fn rows<'a>(launcher: &Launcher, page: &'a SettingsPage) -> Vec<Entry
                     EnhancementSlot::Dual => picker(Setting::Enhancements),
                 },
                 picker(Setting::Region),
-            ]
+            ];
+            if launcher
+                .ready_game
+                .as_ref()
+                .is_some_and(|game| game.product == "wowf")
+            {
+                rows.push(picker(Setting::AddonAutoUpdate));
+            }
+            rows
         }
         SettingsPage::Graphics => {
             let mut rows = vec![picker(Setting::Vela)];
@@ -217,6 +231,10 @@ fn contextual_help(launcher: &Launcher, page: &SettingsPage) -> String {
     };
     tr(match setting {
         Setting::Region => "Choose the region for this client.",
+        Setting::AddonAutoUpdate => launcher.addon_auto_update.as_ref().err().map_or(
+            "Update all catalog add-ons on Play.",
+            String::as_str,
+        ),
         Setting::Enhancements => "Control the companion and its bundled add-ons.",
         Setting::FrameLimit => launcher.launch_preferences
             .and_then(LaunchPreferences::frame_limit_note)

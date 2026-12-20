@@ -7,13 +7,6 @@ pub(crate) struct PackageOption {
     pub default: bool,
 }
 
-pub(super) const AUTO_UPDATE: PackageOption = PackageOption {
-    key: "auto_update",
-    title: "Automatic updates",
-    default: true,
-};
-const UPDATE_OPTIONS: [PackageOption; 1] = [AUTO_UPDATE];
-
 #[derive(Debug)]
 pub(crate) struct Follow {
     pub repo: &'static str,
@@ -51,12 +44,6 @@ impl Package {
             .into_iter()
             .flat_map(|(_, folders)| folders.iter().filter(|name| !self.folders.contains(name)));
         self.folders.iter().chain(legacy_only).copied()
-    }
-
-    pub(crate) fn update_option(&self) -> Option<&PackageOption> {
-        self.options
-            .iter()
-            .find(|option| option.key == AUTO_UPDATE.key)
     }
 
     pub(super) fn owner(&self) -> String {
@@ -161,7 +148,7 @@ pub(crate) static POLESTAR: Package = Package {
     sha256: "3e93d21e389079b2a20cc92dd6e8c62ab5bc8fcd8a8b5f1aa7d8c4d549b52ba9",
     repair: true,
     preference: Some(OptionalAddon::Polestar),
-    options: &UPDATE_OPTIONS,
+    options: &[],
     follow: Some(Follow {
         repo: "Polestar-Guides/polestar",
         tag_prefix: "v",
@@ -180,7 +167,7 @@ pub(crate) static SMART_GRAPHICS: Package = Package {
     sha256: "c92a8a374c94d78d7aec61e018351fe27a5bfc626b2bb37bbd55984c1a8d7d7e",
     repair: false,
     preference: Some(OptionalAddon::SmartGraphics),
-    options: &UPDATE_OPTIONS,
+    options: &[],
     follow: Some(Follow {
         repo: "racha/forever-smart-graphics",
         tag_prefix: "v",
@@ -215,7 +202,7 @@ pub(crate) static SPOKEN: Package = Package {
     }),
 };
 
-pub(crate) static SPOKEN_OPTIONS: [PackageOption; 3] = [
+pub(crate) static SPOKEN_OPTIONS: [PackageOption; 2] = [
     PackageOption {
         key: "stop_close",
         title: "Stop speech on B, Decline or close",
@@ -226,7 +213,6 @@ pub(crate) static SPOKEN_OPTIONS: [PackageOption; 3] = [
         title: "Stop speech on Accept",
         default: false,
     },
-    AUTO_UPDATE,
 ];
 
 pub(crate) static SPOKEN_QUESTS: Package = Package {
@@ -244,7 +230,7 @@ pub(crate) static SPOKEN_QUESTS: Package = Package {
     sha256: "bbe702b71f00f8c3586b6fd1c7d74ba67581449513b558627dfdc9787b0eb790",
     repair: false,
     preference: None,
-    options: &UPDATE_OPTIONS,
+    options: &[],
     follow: Some(Follow {
         repo: "rusty-key/spoken-wow",
         tag_prefix: "quests-audio/v",
@@ -263,7 +249,7 @@ pub(crate) static SPOKEN_PLACES: Package = Package {
     sha256: "dc61d74619f40d7f91fa2ab8e547046a43dadac82d6095e07dd82ea335196e4b",
     repair: false,
     preference: None,
-    options: &UPDATE_OPTIONS,
+    options: &[],
     follow: Some(Follow {
         repo: "rusty-key/spoken-wow",
         tag_prefix: "places-audio/v",
@@ -282,7 +268,7 @@ pub(crate) static SPOKEN_READABLES: Package = Package {
     sha256: "7ef8d681a54b8b36c3096763795d45ec85f086df1135a70668f9fe7695bebbfa",
     repair: false,
     preference: None,
-    options: &UPDATE_OPTIONS,
+    options: &[],
     follow: Some(Follow {
         repo: "rusty-key/spoken-wow",
         tag_prefix: "readables-audio/v",
@@ -301,7 +287,7 @@ pub(crate) static SPOKEN_BOSSES: Package = Package {
     sha256: "9d023d923bbf7894d0f92fec025ff99bbfb64cba42b86d1659874f422e1e71d6",
     repair: false,
     preference: None,
-    options: &UPDATE_OPTIONS,
+    options: &[],
     follow: Some(Follow {
         repo: "rusty-key/spoken-wow",
         tag_prefix: "bosses-audio/v",
@@ -327,7 +313,7 @@ pub(crate) static MANNERS: Package = Package {
     sha256: "212bc5e01c5baa97f912b3a338b33bcdf034535d83caba4c4cab42ab4b3470a5",
     repair: false,
     preference: None,
-    options: &UPDATE_OPTIONS,
+    options: &[],
     follow: Some(Follow {
         repo: "fpsacha/Manners",
         tag_prefix: "v",
@@ -346,7 +332,7 @@ pub(crate) static SPARKLES: Package = Package {
     sha256: "b546e46b0bc1c70c6bfd506678f1ac7e82fe1be8814e0aeba9d06d7fac437aec",
     repair: false,
     preference: None,
-    options: &UPDATE_OPTIONS,
+    options: &[],
     follow: Some(Follow {
         repo: "svengabr/ForeverLootSparkles",
         tag_prefix: "v",
@@ -365,7 +351,7 @@ pub(crate) static LEVELSMITH: Package = Package {
     sha256: "aa8f5d9d1891ff42824314a9e50d5c06de364b0eefab50c5b159158d64b3968b",
     repair: false,
     preference: None,
-    options: &UPDATE_OPTIONS,
+    options: &[],
     follow: Some(Follow {
         repo: "tsnider92/LevelSmith",
         tag_prefix: "",
@@ -396,6 +382,6 @@ pub(crate) static QUESTTRAIL: Package = Package {
     sha256: "03115f243d096407c8df10d4534d216f082346d4450b73cec7636d4583aab5b7",
     repair: false,
     preference: None,
-    options: &UPDATE_OPTIONS,
+    options: &[],
     follow: None,
 };

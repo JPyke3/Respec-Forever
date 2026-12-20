@@ -370,6 +370,7 @@ fn command(launcher: &Launcher, action: Action, enabled: bool) -> Entry<'static>
         | Action::Experimental
         | Action::Pick(_)
         | Action::Enhancements(_)
+        | Action::AddonAutoUpdate(_)
         | Action::Polestar
         | Action::SmartGraphics
         | Action::Addon(_)

@@ -60,6 +60,10 @@ impl Paths {
         self.config.join("settings.json")
     }
 
+    pub(super) fn addon_options(&self) -> PathBuf {
+        self.config.join("addon-options.json")
+    }
+
     pub(super) fn create_storage(&self) -> Result<(), String> {
         for directory in [&self.data, &self.config, &self.state] {
             DirBuilder::new()
@@ -400,7 +404,7 @@ pub(super) fn setup(
         if game.product == "wowf" {
             if let Err(error) = crate::dependencies::update_dependencies(
                 game.flavor(),
-                &paths.config.join("addon-options.json"),
+                &paths.addon_options(),
                 cancel,
                 &progress,
             ) {
