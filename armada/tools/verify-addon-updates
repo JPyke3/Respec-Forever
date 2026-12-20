@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+
+if [[ $# == 0 ]]; then
+    fixture=$(mktemp -d)
+    trap 'rm -rf -- "$fixture"' EXIT
+    export PATH="$fixture:$PATH" ICED_BACKEND=tiny-skia
+    export ARMADA_BINARY=${ARMADA_BINARY:-/build/debug/respec}
+    export XDG_STATE_HOME=${XDG_STATE_HOME:-$PWD/dist/verification}
+    cat > "$fixture/curl" <<'PY'
+#!/usr/bin/python3
+import hashlib, io, json, os, sys, zipfile
+from pathlib import Path
+
+url = next((arg for arg in sys.argv if arg.startswith("https://")), "")
+repo = "racha/forever-smart-graphics"
+name = "ForeverSmartGraphics-v1.2.0.zip"
+asset = f"https://github.com/{repo}/releases/download/v1.2.0/{name}"
+data = io.BytesIO()
+with zipfile.ZipFile(data, "w") as archive:
+    archive.writestr(zipfile.ZipInfo("ForeverSmartGraphics/ForeverSmartGraphics.toc"), "## Interface: 16001\n## Version: v1.2.0\n")
+payload = data.getvalue()
+if url.startswith(f"https://api.github.com/repos/{repo}/releases"):
+    if os.environ["RESULT"] == "offline":
+        sys.exit(7)
+    digest = hashlib.sha256(payload).hexdigest()
+    if os.environ["RESULT"] == "corrupt":
+        digest = "0" * 64
+    print(json.dumps([{"tag_name": "v1.2.0", "draft": False, "prerelease": False, "assets": [
+        {"name": name, "browser_download_url": asset, "digest": "sha256:" + digest, "size": len(payload)}
+    ]}]))
+elif url == asset:
+    Path(os.environ["ARMADA_EVIDENCE"], "download").touch()
+    sys.stdout.buffer.write(payload)
+else:
+    sys.exit(7)
+PY
+    chmod +x "$fixture/curl"
+    for result in update corrupt offline disabled; do
+        RESULT=$result .agents/skills/verify-armada/scripts/session launcher-forever "$0" drive
+    done
+    exit
+fi
+
+[[ $1 == drive && $ARMADA_GAME_FLAVOR == */_forever_ && $DSF_PROTON == */fixture-proton ]]
+armada-ui doctor
+exec > >(tee -a "$ARMADA_EVIDENCE/actions.log") 2>&1
+echo "Play with Smart Graphics 1.1.0, expecting $RESULT"
+addons="$ARMADA_GAME_FLAVOR/Interface/AddOns"
+addon="$addons/ForeverSmartGraphics"
+mkdir -p "$addon"
+printf %s foreversmartgraphics > "$addon/.dsf-addon-owner"
+printf '## Interface: 16001\n## Version: v1.1.0\n' > "$addon/ForeverSmartGraphics.toc"
+sleep 2
+armada-ui snapshot ready
+xdotool windowfocus "$(armada-ui window)"
+if [[ $RESULT == disabled ]]; then
+    echo 'Open Add-ons, select Smart Graphics and disable automatic updates'
+    xdotool key Right
+    sleep 2
+    xdotool key --delay 800 Down Down Down Down Return
+    sleep 1
+    xdotool key --delay 800 Down Return
+    sleep 2
+    armada-ui snapshot disabled
+    python3 -c 'import json, sys; assert json.load(open(sys.argv[1]))["foreversmartgraphics.auto_update"] is False' \
+        "$XDG_CONFIG_HOME/ds-forever-armada/addon-options.json"
+    xdotool key --delay 800 Escape Escape
+    sleep 1
+fi
+xdotool key Return
+for ((attempt=0;attempt<100;attempt++)); do
+    grep -q 'Starting World of Warcraft with Proton' "$ARMADA_EVIDENCE/app.log" && break
+    sleep 0.2
+done
+grep -q 'Starting World of Warcraft with Proton' "$ARMADA_EVIDENCE/app.log"
+if [[ $RESULT == update ]]; then
+    grep -Fxq '## Version: v1.2.0' "$addon/ForeverSmartGraphics.toc"
+    grep -Fxq '## Version: v1.1.0' "$addons"/.dsf-backup-*/ForeverSmartGraphics/ForeverSmartGraphics.toc
+else
+    grep -Fxq '## Version: v1.1.0' "$addon/ForeverSmartGraphics.toc"
+    if [[ $RESULT == corrupt ]]; then
+        test -e "$ARMADA_EVIDENCE/download"
+    else
+        test ! -e "$ARMADA_EVIDENCE/download"
+    fi
+fi
+grep -Fxq foreversmartgraphics "$addon/.dsf-addon-owner"
+echo "PASS $RESULT reached Proton with the expected files"
