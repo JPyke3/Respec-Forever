@@ -16,6 +16,6 @@ On a physical Thor, the patched compatibility stack reached the official WoW For
 ## Where to resume
 
 1. Use the tested external compatibility stack. Verify first launch and startup selection with a clean install and a fresh Proton prefix.
-2. Verify the custom keyboard and the pause wheel's **Track Pad** against the live game without recording credentials. The Track Pad is in the companion; its delivery to WoW is still unverified. Check the original controller keyboard shortcuts the same way.
-3. Enter the world and correlate physical input with `padmap`, `barcmd`, `facecast`, and `holdcast` records. Implement the original focus and hold-to-cast behavior where it is missing.
+2. Verify the custom keyboard and the Start ring's **Track Pad** against the live game without recording credentials. The Track Pad is in the companion; its delivery to WoW is still unverified. Check the original controller keyboard shortcuts the same way.
+3. Enter the world and correlate physical input with `padmap`, `barcmd`, `facecast`, and `holdcast` records. Gaming Mode controller focus now reserves **Start** and **Select**. Confirm that route, and hold-to-cast, on the Thor.
 4. Reproduce Android's independent game render size. Capture matching Android and Armada states before claiming visual parity.

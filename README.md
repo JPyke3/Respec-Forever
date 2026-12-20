@@ -11,13 +11,13 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/JPyke3/DS-Forever-armada/actions/workflows/appimage.yml"><img alt="AppImage build" src="https://github.com/JPyke3/DS-Forever-armada/actions/workflows/appimage.yml/badge.svg?branch=main"></a>
+  <a href="https://github.com/JPyke3/Respec-Forever/actions/workflows/appimage.yml"><img alt="AppImage build" src="https://github.com/JPyke3/Respec-Forever/actions/workflows/appimage.yml/badge.svg?branch=main"></a>
   <a href="https://armadaos.dev/"><img alt="Armada Linux" src="https://img.shields.io/badge/Armada-Linux-18181a?style=flat"></a>
   <a href="LICENSE"><img alt="GPL-3.0-only license" src="https://img.shields.io/badge/license-GPL--3.0--only-18181a?style=flat"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/JPyke3/DS-Forever-armada/releases"><strong>Releases</strong></a>
+  <a href="https://github.com/JPyke3/Respec-Forever/releases"><strong>Releases</strong></a>
   ·
   <a href="docs/guide.md">Player guide</a>
   ·
