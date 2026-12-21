@@ -1,20 +1,54 @@
+use std::fs;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-enum Stage {
-    Recording,
-    Stopping,
-    Accelerated,
-    Transcribing,
+pub(crate) struct Talk {
+    session: Option<Session>,
 }
 
-pub(crate) struct Talk {
+struct Session {
+    files: Files,
+    stage: Stage,
+    preview: Option<Preview>,
+}
+
+struct Preview {
+    words: String,
+    bytes: usize,
+}
+
+struct Files {
     dir: tempfile::TempDir,
     model: PathBuf,
     recognizer: PathBuf,
+}
+
+enum Stage {
+    Recording {
+        recorder: Child,
+        deadline: Instant,
+        live: Option<Live>,
+    },
+    Final(Decode),
+}
+
+#[derive(Default)]
+struct Live {
+    seen: usize,
+    pending: Option<Decode>,
+}
+
+#[derive(Clone, Copy)]
+enum Pass {
+    Preview,
+    Final,
+}
+
+struct Decode {
     child: Child,
-    stage: Stage,
+    accelerated: bool,
     deadline: Instant,
 }
 
@@ -25,6 +59,15 @@ fn local(program: &Path) -> Command {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     command
+}
+
+fn cancel(mut child: Child) {
+    if !matches!(child.try_wait(), Ok(Some(_))) {
+        let _ = child.kill();
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+    }
 }
 
 impl Talk {
@@ -38,43 +81,234 @@ impl Talk {
 
     fn record(recorder: &Path, recognizer: PathBuf, model: PathBuf) -> Result<Self, &'static str> {
         let dir = tempfile::tempdir().map_err(|_| "Cannot create a private recording.")?;
-        let child = local(recorder)
+        let recorder = local(recorder)
             .args(["--rate=16000", "--channels=1", "--format=s16"])
             .arg(dir.path().join("speech.wav"))
             .spawn()
             .map_err(|_| "Hold to Talk needs pw-record.")?;
         Ok(Self {
-            dir,
-            model,
-            recognizer,
-            child,
-            stage: Stage::Recording,
-            deadline: Instant::now() + Duration::from_secs(30),
+            session: Some(Session {
+                files: Files {
+                    dir,
+                    model,
+                    recognizer,
+                },
+                stage: Stage::Recording {
+                    recorder,
+                    deadline: Instant::now() + Duration::from_secs(30),
+                    live: Some(Live::default()),
+                },
+                preview: None,
+            }),
         })
     }
 
     pub(crate) fn recording(&self) -> bool {
-        matches!(self.stage, Stage::Recording)
+        matches!(
+            self.session.as_ref().map(|s| &s.stage),
+            Some(Stage::Recording { live: Some(_), .. })
+        )
+    }
+
+    pub(crate) fn preview(&self) -> Option<&str> {
+        Some(&self.session.as_ref()?.preview.as_ref()?.words)
     }
 
     pub(crate) fn release(&mut self) {
-        if self.recording() {
+        if let Some(Session {
+            stage:
+                Stage::Recording {
+                    recorder,
+                    deadline,
+                    live,
+                },
+            ..
+        }) = &mut self.session
+            && let Some(preview) = live.take()
+        {
             // PipeWire closes the WAV header on SIGINT.
             unsafe {
-                libc::kill(self.child.id() as libc::pid_t, libc::SIGINT);
+                libc::kill(recorder.id() as libc::pid_t, libc::SIGINT);
             }
-            self.stage = Stage::Stopping;
-            self.deadline = Instant::now() + Duration::from_secs(3);
+            *deadline = Instant::now() + Duration::from_secs(3);
+            if let Some(decode) = preview.pending {
+                cancel(decode.child);
+            }
         }
     }
 
-    fn transcribe(&self, program: &Path) -> std::io::Result<Child> {
-        let path = self.dir.path();
+    pub(crate) fn poll(&mut self) -> Result<Option<String>, &'static str> {
+        let Some(session) = &mut self.session else {
+            return Ok(None);
+        };
+        let result = session.poll();
+        if !matches!(result, Ok(None)) {
+            self.finish();
+        }
+        result
+    }
+
+    fn finish(&mut self) {
+        let Some(session) = self.session.take() else {
+            return;
+        };
+        match session.stage {
+            Stage::Recording { recorder, live, .. } => {
+                cancel(recorder);
+                if let Some(decode) = live.and_then(|p| p.pending) {
+                    cancel(decode.child);
+                }
+            }
+            Stage::Final(decode) => cancel(decode.child),
+        }
+    }
+}
+
+impl Drop for Talk {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
+
+impl Session {
+    fn poll(&mut self) -> Result<Option<String>, &'static str> {
+        match &mut self.stage {
+            Stage::Recording {
+                recorder,
+                deadline,
+                live,
+            } => {
+                if Instant::now() >= *deadline {
+                    return Err("Hold to Talk timed out.");
+                }
+                let stopped = recorder
+                    .try_wait()
+                    .map_err(|_| "Could not read the recording.")?
+                    .is_some();
+                if let Some(live) = live {
+                    if stopped {
+                        return Err("The microphone is unavailable.");
+                    }
+                    live.poll(&self.files, &mut self.preview);
+                } else if stopped {
+                    let wav = self.files.dir.path().join("speech.wav");
+                    let bytes = wav.metadata().map_or(0, |m| m.len());
+                    if bytes < 6400 {
+                        return Err("No audio recorded.");
+                    }
+                    // pw-record appends samples and only revises the header on close.
+                    if let Some(preview) = &self.preview
+                        && preview.bytes as u64 == bytes
+                    {
+                        return Ok(Some(preview.words.clone()));
+                    }
+                    self.stage = Stage::Final(self.files.decode(Pass::Final)?);
+                }
+                Ok(None)
+            }
+            Stage::Final(decode) => decode.poll(&self.files, Pass::Final),
+        }
+    }
+}
+
+impl Live {
+    fn poll(&mut self, files: &Files, preview: &mut Option<Preview>) {
+        if let Some(decode) = &mut self.pending {
+            match decode.poll(files, Pass::Preview) {
+                Ok(None) => return,
+                Ok(Some(words)) if !words.starts_with(['[', '(']) => {
+                    *preview = Some(Preview {
+                        words,
+                        bytes: self.seen,
+                    });
+                }
+                _ => (),
+            }
+            if let Some(decode) = self.pending.take() {
+                cancel(decode.child);
+            }
+        }
+        if self.snapshot(files).unwrap_or(false) {
+            self.pending = files.decode(Pass::Preview).ok();
+        }
+    }
+
+    fn snapshot(&mut self, files: &Files) -> io::Result<bool> {
+        let mut input = fs::File::open(files.dir.path().join("speech.wav"))?;
+        // At 32 kB/s, start at 800 ms and refresh after another half second.
+        let bytes = input.metadata()?.len() as usize & !1;
+        if bytes < 44 + 25_600 || bytes < self.seen + 16_000 || bytes > 1_048_576 {
+            return Ok(false);
+        }
+        let mut wav = vec![0; bytes];
+        input.read_exact(&mut wav)?;
+        let Some(start) = pcm_start(&wav) else {
+            return Ok(false);
+        };
+        if bytes - start < 25_600 {
+            return Ok(false);
+        }
+        let previous = self.seen.max(start);
+        self.seen = bytes;
+        // Require 20 ms above roughly -48 dBFS in the new audio.
+        let audible = wav[previous..].chunks(640).any(|frame| {
+            let energy: i64 = frame
+                .chunks_exact(2)
+                .map(|s| i64::from(i16::from_le_bytes([s[0], s[1]])).pow(2))
+                .sum();
+            energy > 320 * 128 * 128
+        });
+        if !audible {
+            return Ok(false);
+        }
+        wav[4..8].copy_from_slice(&((bytes - 8) as u32).to_le_bytes());
+        wav[start - 4..start].copy_from_slice(&((bytes - start) as u32).to_le_bytes());
+        let dir = files.path(Pass::Preview);
+        fs::create_dir_all(&dir)?;
+        fs::write(dir.join("speech.wav"), wav)?;
+        Ok(true)
+    }
+}
+
+// pw-record leaves the RIFF and data sizes unfinished until it exits.
+fn pcm_start(wav: &[u8]) -> Option<usize> {
+    if wav.get(..4)? != b"RIFF" || wav.get(8..12)? != b"WAVE" {
+        return None;
+    }
+    let mut offset = 12;
+    let mut pcm = false;
+    loop {
+        let header = wav.get(offset..offset + 8)?;
+        offset += 8;
+        if &header[..4] == b"data" {
+            return pcm.then_some(offset);
+        }
+        let size = u32::from_le_bytes(header[4..].try_into().ok()?) as usize;
+        if &header[..4] == b"fmt " {
+            pcm = size >= 16
+                && wav.get(offset..offset + 16)?
+                    == b"\x01\0\x01\0\x80\x3e\0\0\0\x7d\0\0\x02\0\x10\0";
+        }
+        offset = offset.checked_add(size)?.checked_add(size & 1)?;
+    }
+}
+
+impl Files {
+    fn path(&self, pass: Pass) -> PathBuf {
+        match pass {
+            Pass::Preview => self.dir.path().join("preview"),
+            Pass::Final => self.dir.path().to_owned(),
+        }
+    }
+
+    fn spawn(&self, program: &Path, pass: Pass, accelerated: bool) -> io::Result<Decode> {
+        let path = self.path(pass);
         let bytes = path.join("speech.wav").metadata()?.len();
-        // PipeWire writes 32 kB/s. Whisper consumes 50 context frames per second.
-        // Leave two seconds of padding and keep the full window for long clips.
-        let context = (bytes.div_ceil(640) + 100).clamp(384, 1500);
+        let _ = fs::remove_file(path.join("draft.txt"));
         let mut command = local(program);
+        if accelerated {
+            super::configure_accelerator(&mut command);
+        }
         if self
             .model
             .file_name()
@@ -82,11 +316,27 @@ impl Talk {
         {
             command.args(["--prompt", "World of Warcraft. Raid, party, group, summon, invite, healer, mana, tank, dungeon, quest, pull, loot, guild, boss, Stormwind, Orgrimmar, Azeroth."]);
         }
-        command
+        // Short windows can make Whisper repeat a phrase at the edge of the clip.
+        // Keep the first three seconds fast, then use full context on Hexagon.
+        let frames = bytes.div_ceil(640);
+        let context = if frames <= 150 {
+            384
+        } else if accelerated {
+            0
+        } else {
+            (frames + 250).next_multiple_of(128).min(1500)
+        };
+        // With the full window, use the same greedy decoder for captions and drafts.
+        if matches!(pass, Pass::Preview) || context == 0 {
+            command.args(["-bs", "1", "-bo", "1", "-sns"]);
+        } else {
+            command.args(["-bs", "3"]);
+        }
+        let child = command
             .current_dir(path)
             .arg("-m")
             .arg(&self.model)
-            .args(["-ac", &context.to_string(), "-bs", "3", "-nf", "-t", "4"])
+            .args(["-ac", &context.to_string(), "-nf", "-t", "4"])
             .args([
                 "-l",
                 "auto",
@@ -97,150 +347,306 @@ impl Talk {
                 "-of",
                 "draft",
             ])
-            .spawn()
+            .spawn()?;
+        let seconds = match (pass, accelerated) {
+            (Pass::Preview, true) => 3,
+            (Pass::Preview, false) => 5,
+            (Pass::Final, true) => 8,
+            (Pass::Final, false) => 60,
+        };
+        Ok(Decode {
+            child,
+            accelerated,
+            deadline: Instant::now() + Duration::from_secs(seconds),
+        })
     }
 
-    fn cpu(&mut self) -> Result<Option<String>, &'static str> {
-        let _ = std::fs::remove_file(self.dir.path().join("draft.txt"));
-        self.child = self
-            .transcribe(&self.recognizer)
-            .map_err(|_| "Hold to Talk needs whisper-cli.")?;
-        self.stage = Stage::Transcribing;
-        self.deadline = Instant::now() + Duration::from_secs(60);
-        Ok(None)
-    }
-
-    pub(crate) fn poll(&mut self) -> Result<Option<String>, &'static str> {
-        if Instant::now() >= self.deadline {
-            if matches!(self.stage, Stage::Accelerated) {
-                let _ = self.child.kill();
-                let _ = self.child.wait();
-                crate::speech::npu_failed();
-                return self.cpu();
+    fn decode(&self, pass: Pass) -> Result<Decode, &'static str> {
+        if let Some(program) = crate::speech::npu() {
+            if let Ok(decode) = self.spawn(&program, pass, true) {
+                return Ok(decode);
             }
-            return Err("Hold to Talk timed out.");
+            crate::speech::npu_failed();
         }
+        self.cpu(pass)
+    }
+
+    fn cpu(&self, pass: Pass) -> Result<Decode, &'static str> {
+        self.spawn(&self.recognizer, pass, false)
+            .map_err(|_| "Hold to Talk needs whisper-cli.")
+    }
+}
+
+impl Decode {
+    fn poll(&mut self, files: &Files, pass: Pass) -> Result<Option<String>, &'static str> {
         let Some(exit) = self
             .child
             .try_wait()
             .map_err(|_| "Could not read the recording.")?
         else {
+            if Instant::now() >= self.deadline {
+                // A stale preview shouldn't disable the NPU for the final pass.
+                if matches!(pass, Pass::Preview) || !self.accelerated {
+                    return Err("Hold to Talk timed out.");
+                }
+                let _ = self.child.kill();
+            }
             return Ok(None);
         };
-        match self.stage {
-            Stage::Recording => Err("The microphone is unavailable."),
-            Stage::Stopping => {
-                let path = self.dir.path();
-                let bytes = path.join("speech.wav").metadata().map_or(0, |m| m.len());
-                if bytes < 6400 {
-                    return Err("No audio recorded.");
-                }
-                if let Some(program) = crate::speech::npu() {
-                    if let Ok(child) = self.transcribe(&program) {
-                        self.child = child;
-                        self.stage = Stage::Accelerated;
-                        self.deadline = Instant::now() + Duration::from_secs(8);
-                        return Ok(None);
-                    }
-                    crate::speech::npu_failed();
-                }
-                self.cpu()
-            }
-            Stage::Accelerated if !exit.success() => {
+        if !exit.success() {
+            if self.accelerated {
                 crate::speech::npu_failed();
-                self.cpu()
+                *self = files.cpu(pass)?;
+                return Ok(None);
             }
-            Stage::Accelerated | Stage::Transcribing if exit.success() => {
-                let words = std::fs::read_to_string(self.dir.path().join("draft.txt"))
-                    .map_err(|_| "Could not read the transcript.")?;
-                let text = words.split_whitespace().collect::<Vec<_>>().join(" ");
-                if !text.chars().any(char::is_alphanumeric) {
-                    return Err("No speech detected.");
-                }
-                Ok(Some(text))
-            }
-            Stage::Accelerated | Stage::Transcribing => Err("Check the local Whisper model."),
+            return Err("Check the local Whisper model.");
         }
-    }
-}
-
-impl Drop for Talk {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let words = fs::read_to_string(files.path(pass).join("draft.txt"))
+            .map_err(|_| "Could not read the transcript.")?;
+        let text = words.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !text.chars().any(char::is_alphanumeric) {
+            return Err("No speech detected.");
+        }
+        Ok(Some(text))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
+    use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
+
+    fn helper(dir: &Path, name: &str, script: &str) -> PathBuf {
+        let path = dir.join(name);
+        fs::write(&path, format!("#!/bin/sh\nset -eu\n{script}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        path
+    }
+
+    fn until(mut ready: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !ready() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn finish(talk: &mut Talk) -> Result<String, &'static str> {
+        let mut result = None;
+        until(|| {
+            result = talk.poll().transpose();
+            result.is_some()
+        });
+        result.unwrap()
+    }
 
     #[test]
     fn failed_accelerator_retries_the_same_clip_on_cpu() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("speech.wav"), b"recorded").unwrap();
         fs::write(dir.path().join("draft.txt"), "partial").unwrap();
-        let recognizer = dir.path().join("cpu");
-        fs::write(
-            &recognizer,
-            "#!/bin/sh\ntest ! -e draft.txt && cat speech.wav > draft.txt",
-        )
-        .unwrap();
-        fs::set_permissions(&recognizer, fs::Permissions::from_mode(0o700)).unwrap();
+        let recognizer = helper(
+            dir.path(),
+            "cpu",
+            "test ! -e draft.txt && cat speech.wav > draft.txt",
+        );
         let mut talk = Talk {
-            dir,
-            model: "model.bin".into(),
-            recognizer,
-            child: Command::new("false").spawn().unwrap(),
-            stage: Stage::Accelerated,
-            deadline: Instant::now() + Duration::from_secs(3),
+            session: Some(Session {
+                files: Files {
+                    dir,
+                    model: "model.bin".into(),
+                    recognizer,
+                },
+                stage: Stage::Final(Decode {
+                    child: Command::new("false").spawn().unwrap(),
+                    accelerated: true,
+                    deadline: Instant::now() + Duration::from_secs(3),
+                }),
+                preview: None,
+            }),
         };
-        talk.child.wait().unwrap();
-        assert_eq!(talk.poll().unwrap(), None);
-        talk.child.wait().unwrap();
-        assert_eq!(talk.poll().unwrap().as_deref(), Some("recorded"));
+        assert_eq!(finish(&mut talk).unwrap(), "recorded");
+    }
+
+    fn recording(temp: &Path, script: &str) -> (Talk, PathBuf) {
+        let mic = helper(
+            temp,
+            "recorder",
+            r#"
+            trap 'exit 0' INT
+            truncate -s 32000 "$4"
+            echo $$ > "$4.pid"
+            while :; do sleep .02; done
+        "#,
+        );
+        let decoder = helper(temp, "decoder", script);
+        let talk = Talk::record(&mic, decoder, super::super::MODEL.into()).unwrap();
+        let path = talk.session.as_ref().unwrap().files.dir.path().to_owned();
+        until(|| path.join("speech.wav.pid").exists());
+        (talk, path)
     }
 
     #[test]
     fn synthetic_speech_stays_local_and_is_removed_on_release_or_cancel() {
-        let temp = tempfile::tempdir().unwrap();
-        let helper = |name: &str, script: &str| {
-            let path = temp.path().join(name);
-            fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
-            path
-        };
-        let mic = helper(
-            "recorder",
-            "trap 'exit 0' INT\ntruncate -s 32000 \"$4\"\nwhile :; do sleep .02; done",
-        );
-        let decoder = helper(
-            "decoder",
-            "test -f speech.wav && printf ' Meet\\nat the inn ' > draft.txt",
-        );
         for cancel in [true, false] {
-            let mut talk = Talk::record(&mic, decoder.clone(), "test.bin".into()).unwrap();
-            let path = talk.dir.path().to_owned();
-            let until = Instant::now() + Duration::from_secs(3);
-            while !path.join("speech.wav").exists() {
-                assert!(Instant::now() < until);
-                std::thread::yield_now();
-            }
+            let temp = tempfile::tempdir().unwrap();
+            let (mut talk, path) = recording(
+                temp.path(),
+                "test -f speech.wav && printf ' Meet\\nat the inn ' > draft.txt",
+            );
+            assert_eq!(talk.poll().unwrap(), None);
+            assert_eq!(talk.preview(), None);
             if !cancel {
                 talk.release();
-                loop {
-                    assert!(Instant::now() < until);
-                    if let Some(words) = talk.poll().unwrap() {
-                        assert_eq!(words, "Meet at the inn");
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(5));
-                }
+                assert_eq!(finish(&mut talk).unwrap(), "Meet at the inn");
             }
             drop(talk);
             assert!(!path.exists());
         }
+    }
+
+    fn start_audio(path: &Path, amplitude: i16) {
+        let mut file = fs::File::create(path.join("speech.wav")).unwrap();
+        // Include a padded chunk and placeholders for both unfinished lengths.
+        file.write_all(b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\x3e\0\0\0\x7d\0\0\x02\0\x10\0JUNK\x01\0\0\0x\0data\xff\xff\xff\xff").unwrap();
+        file.write_all(&amplitude.to_le_bytes().repeat(12_800))
+            .unwrap();
+    }
+
+    fn append_audio(path: &Path) {
+        let mut file = fs::OpenOptions::new()
+            .append(true)
+            .open(path.join("speech.wav"))
+            .unwrap();
+        file.write_all(&1024_i16.to_le_bytes().repeat(8_000))
+            .unwrap();
+    }
+
+    fn await_preview(talk: &mut Talk, words: &str) {
+        until(|| {
+            assert!(talk.recording());
+            assert_eq!(talk.poll().unwrap(), None);
+            talk.preview() == Some(words)
+        });
+    }
+
+    fn pid(path: &Path) -> u32 {
+        let mut pid = None;
+        until(|| {
+            pid = fs::read_to_string(path)
+                .ok()
+                .and_then(|s| s.trim().parse().ok());
+            pid.is_some()
+        });
+        pid.unwrap()
+    }
+
+    fn reaped(pid: u32) {
+        until(|| !Path::new("/proc").join(pid.to_string()).exists());
+    }
+
+    #[test]
+    fn previews_grow_before_release_and_only_the_full_decode_finishes_the_talk() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut talk, path) = recording(
+            temp.path(),
+            r#"
+            case " $* " in
+              *" --prompt "*" -bs 1 "*" -ac 384 "*)
+                bytes=$(wc -c < speech.wav)
+                test "$(od -An -tu4 -j4 -N4 speech.wav)" -eq "$((bytes - 8))"
+                test "$(od -An -tu4 -j50 -N4 speech.wav)" -eq "$((bytes - 54))"
+                echo "$bytes" >> ../runs
+                case "$bytes" in
+                  25654) echo Meet > draft.txt ;;
+                  41654) echo 'Meet at the end' > draft.txt ;;
+                  57654) echo $$ > ../pending; exec sleep 60 ;;
+                  *) exit 1 ;;
+                esac ;;
+              *" --prompt "*" -bs 3 "*)
+                test "$(od -An -tu4 -j4 -N4 speech.wav)" -eq 0
+                test "$(wc -c < speech.wav)" -eq 57654
+                echo 'Meet at the inn' > draft.txt ;;
+              *) exit 1 ;;
+            esac
+        "#,
+        );
+        start_audio(&path, 1024);
+        await_preview(&mut talk, "Meet");
+        for _ in 0..4 {
+            assert_eq!(talk.poll().unwrap(), None);
+        }
+        append_audio(&path);
+        await_preview(&mut talk, "Meet at the end");
+        append_audio(&path);
+        assert_eq!(talk.poll().unwrap(), None);
+        let pending = pid(&path.join("pending"));
+        assert_eq!(
+            fs::read_to_string(path.join("runs")).unwrap(),
+            "25654\n41654\n57654\n"
+        );
+        talk.release();
+        assert!(!talk.recording());
+        assert_eq!(talk.preview(), Some("Meet at the end"));
+        reaped(pending);
+        assert_eq!(finish(&mut talk).unwrap(), "Meet at the inn");
+        assert_eq!(talk.preview(), None);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn silence_is_skipped_and_cancelling_reaps_both_children() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut talk, path) = recording(temp.path(), "echo $$ > ../pending; exec sleep 60");
+        let recorder = pid(&path.join("speech.wav.pid"));
+        start_audio(&path, 0);
+        assert_eq!(talk.poll().unwrap(), None);
+        append_audio(&path);
+        assert_eq!(talk.poll().unwrap(), None);
+        let decoder = pid(&path.join("pending"));
+        assert_eq!(
+            path.join("preview/speech.wav").metadata().unwrap().len(),
+            41_654
+        );
+        drop(talk);
+        reaped(recorder);
+        reaped(decoder);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn releasing_after_the_complete_preview_does_not_decode_twice() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut talk, path) = recording(
+            temp.path(),
+            "test -d ../preview && echo complete > draft.txt",
+        );
+        start_audio(&path, 1024);
+        await_preview(&mut talk, "complete");
+        talk.release();
+        assert_eq!(finish(&mut talk).unwrap(), "complete");
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn failed_final_decode_discards_the_preview() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut talk, path) = recording(
+            temp.path(),
+            r#"
+            case " $* " in
+              *" -bs 1 "*) echo provisional > draft.txt ;;
+              *) exit 1 ;;
+            esac
+        "#,
+        );
+        start_audio(&path, 1024);
+        await_preview(&mut talk, "provisional");
+        append_audio(&path);
+        talk.release();
+        assert!(finish(&mut talk).is_err());
+        assert_eq!(talk.preview(), None);
+        assert!(!path.exists());
     }
 }

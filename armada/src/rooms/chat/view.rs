@@ -370,8 +370,12 @@ impl State {
     }
 
     pub(super) fn chip(&self) -> Pane<'static> {
-        let target = self.target();
-        let live = self.review.is_none()
+        let target = self
+            .talk
+            .as_ref()
+            .map_or_else(|| self.target(), |speech| speech.target.clone());
+        let live = self.talk.is_none()
+            && self.review.is_none()
             && (self.copy_whisper.is_some() || self.tabs.selected().is_none());
         let label = target.caption();
         let text = text(format!(

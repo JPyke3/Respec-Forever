@@ -156,9 +156,11 @@ When you press **Send**, the add-on writes the message text and destination to t
 
 Before you play, open **Add-ons → Respec Voice → Download English model (60 MB)**. **Settings → Speech typing** opens the same controls. Respec verifies Whisper base.en and turns on dictation. Choose **Off** to keep the model for later. The AppImage includes the recognizer. Your system needs PipeWire’s `pw-record`.
 
-**In WoW**, hold the microphone and release to put the words in the chat box. Right-drag to move the microphone. To use a key or gamepad button, assign **Respec Voice → Hold to Talk** in WoW’s Key Bindings. This works with Respec enhancements on or off. Changes to the add-on take effect at Play. Leaving chat cancels dictation.
+**In WoW**, focus the chat box and hold the left face button by itself. That’s **X** on Xbox layouts and **Y** on Nintendo layouts. You can also hold the microphone on screen. Right-drag to move it. To change the default, assign **Respec Voice → Hold to Talk** in WoW’s Key Bindings. Respec Voice works with enhancements on or off.
 
-**In companion Chat**, choose a destination beside **Hold to Talk**. Hold the left face button shown in Chat (Y on Nintendo layouts, X on Xbox layouts), **F5** with the companion focused, or the button on screen. Release to review the draft. Correct names before sending. **Back**, **Escape** or **Cancel** discards the recording or restores the previous draft.
+**In companion Chat**, choose a destination beside **Hold to Talk**. Hold the same left face button, **F5** with the companion focused, or the button on screen.
+
+Words appear as you speak, in a caption over WoW or in the companion draft area. They can change as Whisper hears more. Release to get an editable draft. Check names before you send it. Leaving WoW chat cancels dictation. In companion Chat, **Back**, **Escape** or **Cancel** discards the recording or restores the previous draft.
 
 Audio stays on your device. Respec removes temporary recordings and transcripts after use. On compatible Snapdragon handhelds the Hexagon build tries the NPU and retries on the CPU if it fails. To use a local multilingual model instead, set `DSF_WHISPER_MODEL` to its absolute path. This overrides the launcher setting.
 

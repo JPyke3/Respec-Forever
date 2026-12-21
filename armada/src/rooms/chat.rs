@@ -91,6 +91,7 @@ struct Speech {
     target: Channel,
     input: TalkInput,
     talk: Talk,
+    preview: Editor,
 }
 
 #[derive(Clone, Debug)]
@@ -309,7 +310,14 @@ impl State {
         }
         if let Some(speech) = &mut self.talk {
             match speech.talk.poll() {
-                Ok(None) => return,
+                Ok(None) => {
+                    if let Some(words) = speech.talk.preview()
+                        && words != speech.preview.text()
+                    {
+                        speech.preview.set(words);
+                    }
+                    return;
+                }
                 Ok(Some(words)) => {
                     let channel = speech.target.clone();
                     self.heard(channel, words);
@@ -496,8 +504,9 @@ impl State {
                                 target,
                                 input,
                                 talk,
+                                preview: Editor::default(),
                             });
-                            self.status = "Release to transcribe.";
+                            self.status = "Release to review.";
                         }
                         Err(why) => self.status = why,
                     }
@@ -509,7 +518,7 @@ impl State {
                     && speech.talk.recording()
                 {
                     speech.talk.release();
-                    self.status = "Transcribing locally…";
+                    self.status = "Refining draft…";
                 }
             }
             Message::CancelSpeech => {
@@ -675,11 +684,15 @@ impl State {
         layout: Layout,
         talk_button: &str,
     ) -> Pane<'a> {
-        let draft = self.draft.text();
-        let error = (!draft.is_empty())
+        let editor = self
+            .talk
+            .as_ref()
+            .map_or(&self.draft, |speech| &speech.preview);
+        let draft = editor.text();
+        let error = (self.talk.is_none() && !draft.is_empty())
             .then(|| validate_draft(&draft).err())
             .flatten();
-        let can_copy = !draft.trim().is_empty() && error.is_none();
+        let can_copy = self.talk.is_none() && !draft.trim().is_empty() && error.is_none();
         let copy = action(text(tr("Copy draft")).size(16).center(), false);
         let copy: Pane<'_> = if can_copy {
             press(copy, RoomMessage::Chat(Message::Copy))
@@ -706,8 +719,8 @@ impl State {
         };
         let send = controls.filter(|_| self.copy_whisper.is_none()).map(|_| {
             let button = action(text(tr("Send")).size(16).center(), true);
-            if let Some(capture) = capture
-                .filter(|_| can_copy && self.talk.is_none() && self.tabs.can.allows(&self.target()))
+            if let Some(capture) =
+                capture.filter(|_| can_copy && self.tabs.can.allows(&self.target()))
             {
                 confirm_button(
                     button,
@@ -776,23 +789,32 @@ impl State {
         } else {
             DRAFT_HEIGHT_PX
         };
+        let field = TextEditor::new(&editor.content)
+            .font(skin::body_font())
+            .size(CHAT_DRAFT_PX / ui_scale)
+            .line_height(DRAFT_LINE_HEIGHT)
+            .padding(DRAFT_PADDING_PX / ui_scale)
+            .height(height / ui_scale);
+        let field = if self.talk.is_some() {
+            field.placeholder(tr("Listening…")).style(|theme, _| {
+                use iced::widget::text_editor::{self, Status};
+                let mut style = text_editor::default(theme, Status::Active);
+                style.border.color = skin::GOLD;
+                style.placeholder = MUTED;
+                style
+            })
+        } else {
+            field
+                .placeholder(tr("Write a chat draft"))
+                .on_action(|edit| RoomMessage::Chat(Message::Edit(edit)))
+        };
         column![
             self.feed(CHAT_LINE_PX / ui_scale, width),
             container(
                 column![
-                    row![
-                        self.chip(),
-                        TextEditor::new(&self.draft.content)
-                            .placeholder(tr("Write a chat draft"))
-                            .font(skin::body_font())
-                            .size(CHAT_DRAFT_PX / ui_scale)
-                            .line_height(DRAFT_LINE_HEIGHT)
-                            .padding(DRAFT_PADDING_PX / ui_scale)
-                            .height(height / ui_scale)
-                            .on_action(|edit| RoomMessage::Chat(Message::Edit(edit)))
-                    ]
-                    .spacing(7)
-                    .align_y(iced::Alignment::Center),
+                    row![self.chip(), field]
+                        .spacing(7)
+                        .align_y(iced::Alignment::Center),
                     tools,
                     Row::new()
                         .push_maybe(
@@ -809,12 +831,13 @@ impl State {
                         .align_y(iced::Alignment::Center)
                         .spacing(7),
                 ]
-                .push_maybe(
-                    self.draft
-                        .strip(options, &[], &self.local, |pick| RoomMessage::Chat(
-                            Message::Suggestion(pick)
-                        ))
-                )
+                .push_maybe(if self.talk.is_none() {
+                    self.draft.strip(options, &[], &self.local, |pick| {
+                        RoomMessage::Chat(Message::Suggestion(pick))
+                    })
+                } else {
+                    None
+                })
                 .push_maybe(board)
                 .spacing(7),
             )

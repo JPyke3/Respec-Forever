@@ -130,6 +130,20 @@ pub(crate) fn npu() -> Option<PathBuf> {
     exe.is_file().then_some(exe)
 }
 
+fn configure_accelerator(command: &mut std::process::Command) {
+    let exe = Path::new(command.get_program());
+    // A Thor-only package can run its v73 kernels on the Odin 3. Prefer v79
+    // whenever it ships, and leave explicit backend choices alone.
+    if std::env::var_os("GGML_HEXAGON_ARCH").is_none()
+        && !exe.with_file_name("libggml-htp-v79.so").is_file()
+        && exe.with_file_name("libggml-htp-v73.so").is_file()
+        && fs::read_to_string("/proc/device-tree/compatible")
+            .is_ok_and(|names| names.split('\0').any(|name| name == "ayn,odin3"))
+    {
+        command.env("GGML_HEXAGON_ARCH", "73");
+    }
+}
+
 pub(crate) fn npu_failed() {
     NPU_FAILED.store(true, Ordering::Relaxed);
 }

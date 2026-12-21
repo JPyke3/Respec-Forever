@@ -72,7 +72,7 @@ The [Wine bridge checks](../armada/battlenet/bridge/README.md#build-and-checks) 
 
 The release workflow builds the Hexagon helper on x86-64 Linux with the Qualcomm SDK. For a local build, run `armada/build-whisper.sh dist/whisper-hexagon hexagon` on x86-64 Linux with CMake and `g++-aarch64-linux-gnu`. Copy that directory to `dist/whisper-hexagon` on the Thor before running `armada/tools/container package`. Without it, local packages use the CPU recognizer.
 
-To replay dictation with a 16 kHz mono WAV, put the clip in `dist/speech.wav` and run the following after packaging.
+To replay dictation, put a 16 kHz mono, 16-bit PCM WAV in `dist/speech.wav`. Use at least two seconds of speech that starts immediately. Run the following after packaging.
 
 ```sh
 armada/tools/container bash -ec '
@@ -81,4 +81,4 @@ armada/tools/container bash -ec '
 '
 ```
 
-This downloads the English model into a disposable profile. It uses the clip in place of the microphone and runs Whisper locally. Check the two printed evidence folders for the download, listening, draft and cancellation screens. The private display and container do not exercise live WoW input or the NPU.
+The script downloads the English model into a disposable profile and feeds the clip to Whisper in two parts. Check the launcher screenshots for the download. In Chat, compare `live-start.png` and `live-preview.png` to see the words change while **F5** is down. Check the draft after release and the original text after cancellation. This test uses a private display and the CPU. It does not exercise live WoW input or the NPU.

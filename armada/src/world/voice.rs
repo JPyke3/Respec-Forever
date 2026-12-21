@@ -1,5 +1,5 @@
 use super::LogTail;
-use crate::platform::touch;
+use crate::platform::{overlay::VoiceCaption, touch};
 use crate::speech::Talk;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -87,6 +87,31 @@ pub(crate) struct Session {
     worker: Option<thread::JoinHandle<()>>,
 }
 
+struct Request {
+    id: u64,
+    talk: Talk,
+    caption: Option<(String, Option<VoiceCaption>)>,
+}
+
+impl Request {
+    fn poll(&mut self) -> Result<Option<String>, &'static str> {
+        let result = self.talk.poll()?;
+        if let Some(words) = self.talk.preview()
+            && self
+                .caption
+                .as_ref()
+                .is_none_or(|(previous, _)| previous != words)
+        {
+            // Never send provisional words or corrections into a player's edit box.
+            let caption = VoiceCaption::show(words)
+                .inspect_err(|why| eprintln!("Respec Voice: {why}"))
+                .ok();
+            self.caption = Some((words.to_owned(), caption));
+        }
+        Ok(result)
+    }
+}
+
 impl Drop for Session {
     fn drop(&mut self) {
         drop(self.stop.take());
@@ -104,7 +129,7 @@ pub(crate) fn start(flavor: &Path, prefix: &Path, helper: PathBuf) -> std::io::R
         .name("respec-voice".into())
         .spawn(move || {
             let mut log = Events::new(flavor.join("Logs/General.log"));
-            let mut active: Option<(u64, Talk)> = None;
+            let mut active: Option<Request> = None;
             let mut last = None;
             while matches!(
                 end.recv_timeout(Duration::from_millis(35)),
@@ -117,17 +142,21 @@ pub(crate) fn start(flavor: &Path, prefix: &Path, helper: PathBuf) -> std::io::R
                             active = Talk::start()
                                 .map_err(|why| eprintln!("Respec Voice: {why}"))
                                 .ok()
-                                .map(|talk| (id, talk));
+                                .map(|talk| Request {
+                                    id,
+                                    talk,
+                                    caption: None,
+                                });
                         }
                         Edge::Up(id) => {
-                            if let Some((current, talk)) = &mut active
-                                && *current == id
+                            if let Some(request) = &mut active
+                                && request.id == id
                             {
-                                talk.release();
+                                request.talk.release();
                             }
                         }
                         Edge::Cancel(id)
-                            if active.as_ref().is_some_and(|(current, _)| *current == id) =>
+                            if active.as_ref().is_some_and(|request| request.id == id) =>
                         {
                             active = None
                         }
@@ -135,10 +164,10 @@ pub(crate) fn start(flavor: &Path, prefix: &Path, helper: PathBuf) -> std::io::R
                         _ => {}
                     }
                 }
-                let Some((_, talk)) = &mut active else {
+                let Some(request) = &mut active else {
                     continue;
                 };
-                let words = match talk.poll() {
+                let words = match request.poll() {
                     Ok(None) => continue,
                     Ok(Some(words)) => words,
                     Err(why) => {

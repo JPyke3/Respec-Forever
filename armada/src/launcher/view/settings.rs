@@ -309,6 +309,7 @@ pub(super) fn speech_rows(download: &SpeechDownload) -> Vec<Entry<'static>> {
 }
 
 fn speech_help(download: &SpeechDownload) -> String {
+    let model = speech::status();
     let status = match download {
         SpeechDownload::Downloading(_) => {
             tr("Downloading the English speech model. You can leave this page while it downloads.")
@@ -318,7 +319,7 @@ fn speech_help(download: &SpeechDownload) -> String {
             "Could not download the speech model. {error}",
             &[("error", error)],
         ),
-        SpeechDownload::Idle => match speech::status() {
+        SpeechDownload::Idle => match model {
             Status::Missing => tr("Download the English model to enable Respec Voice. The add-on installs when you select Play.").into(),
             Status::Disabled => tr("The English model is downloaded. Turn Respec Voice on, then select Play to install the add-on.").into(),
             Status::Ready => tr_format(
@@ -331,7 +332,13 @@ fn speech_help(download: &SpeechDownload) -> String {
             ),
         },
     };
-    format!("{}\n{status}", tr(VOICE_HELP))
+    let help = match model {
+        Status::Ready | Status::Custom => {
+            "In chat, hold the left face button for live captions. Release to draft."
+        }
+        _ => VOICE_HELP,
+    };
+    format!("{}\n{status}", tr(help))
 }
 
 fn proton_help(picker: &ProtonPicker) -> String {

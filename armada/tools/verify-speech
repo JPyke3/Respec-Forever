@@ -13,10 +13,15 @@ if [[ $# == 1 ]]; then
     export PATH="$fixture:$PATH" SPEECH_FIXTURE="$fixture"
     cat > "$fixture/pw-record" <<'PY'
 #!/usr/bin/python3
-import os, shutil, signal, sys
+import os, signal, sys, time
 signal.signal(signal.SIGINT, lambda *_: sys.exit(0))
-shutil.copyfile(os.environ["SPEECH_SAMPLE"], sys.argv[-1])
-signal.pause()
+with open(os.environ["SPEECH_SAMPLE"], "rb") as clip, open(sys.argv[-1], "wb") as recording:
+    recording.write(clip.read(32044))
+    recording.flush()
+    time.sleep(2.5)
+    recording.write(clip.read())
+    recording.flush()
+    signal.pause()
 PY
     chmod +x "$fixture/pw-record"
     "$session" launcher-forever "$0" run launcher
@@ -58,9 +63,17 @@ else
     sleep 3
     xdotool key alt+Left
     capture chat
-    xdotool keydown F5
-    capture listening
-    xdotool keyup F5
+    # By name, xdotool can also hold Alt on Fedora's XKB layout.
+    f5=F5
+    if command -v xmodmap >/dev/null; then
+        f5=$(xmodmap -pke | awk '$4 == "F5" {print $2}' | head -n1)
+    fi
+    xdotool keydown "${f5:-F5}"
+    sleep .25
+    armada-ui snapshot listening
+    capture live-start
+    capture live-preview
+    xdotool keyup "${f5:-F5}"
     sleep .25
     armada-ui snapshot transcribing
     sleep 3
