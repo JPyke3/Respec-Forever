@@ -5,7 +5,18 @@ GetTime = function() return now end
 InCombatLockdown = function() return combat end
 C_Timer = { After = noop, NewTicker = noop }
 SlashCmdList = {}
-CreateFrame = function() return setmetatable({}, {__index=function() return noop end}) end
+CreateFrame = function()
+    return setmetatable({CreateTexture = function() return CreateFrame() end}, {
+        __index = function(_, key) if key ~= "tex" then return noop end end,
+    })
+end
+local stickyCallback, stickyOwner
+EventRegistry = {
+    RegisterCallback = function(_, event, callback, owner)
+        assert(event == "UI.QueryStickyFocusFrames" and not stickyCallback)
+        stickyCallback, stickyOwner = callback, owner
+    end,
+}
 local root = "armada/assets/addons/"
 dofile(root .. "WowCompanion/Safety.lua")
 local wc = WowCompanion
@@ -43,3 +54,50 @@ assert(not wc.lay.saved("cbar"))
 character="One-Realm"
 assert(wc.lay.saved("cbar").dy==-580 and applied==3)
 print("top cast position, bounds, combat, character isolation and reset passed")
+
+local function size() return 960, 540 end
+GetPhysicalScreenSize = size
+UIParent = { GetWidth = size, GetHeight = function() return 540 end }
+wc.pad.op("pause", "pause", noop, {cols = 60})
+wc.pad.op("pnav", "pnav", noop)
+assert(wc.pad.layout())
+local pause, pnav = wc.pad.rows.pause.cells, wc.pad.rows.pnav.cells
+local visible, focused = true, true
+local chat = { IsVisible = function() return visible end, HasFocus = function() return focused end }
+local focus, active = chat, chat
+GetCurrentKeyBoardFocus = function() return focus end
+ChatFrameUtil = { GetActiveWindow = function() return active end }
+
+local function sticky(mouse, underneath)
+    GetMouseFoci = function() return {mouse, underneath} end
+    local added = {}
+    if stickyCallback then
+        stickyCallback(stickyOwner, { AddFrame = function(_, frame) added[#added + 1] = frame end })
+    end
+    return unpack(added)
+end
+
+assert(sticky(pause[40]) == pause[40], "controller renewal drops native chat focus")
+for _, col in ipairs({38, 12, 30, 13, 0, 1, 8, 7, 27, 37}) do
+    assert(sticky(pnav[col]) == pnav[col], "Polestar sync drops native chat focus at column " .. col)
+end
+local world = {}
+assert(not sticky(world, pause[40]), "ordinary click-away must dismiss chat")
+assert(not sticky(pause[41]), "controller release must dismiss chat")
+assert(not sticky(pnav[16]), "Polestar Back must dismiss chat")
+assert(not sticky(pnav[39]), "Polestar cancel must dismiss chat")
+focus = {}
+assert(not sticky(pause[40]), "unrelated editors must keep their normal focus behavior")
+focus, active = chat, nil
+assert(not sticky(pause[40]), "the chat editor must be active")
+active, visible = chat, false
+assert(not sticky(pause[40]), "hidden chat must keep its normal focus behavior")
+visible, focused = true, false
+assert(not sticky(pause[40]), "chat must have focus")
+focused = true
+ChatFrameUtil = nil
+ChatEdit_GetActiveWindow = function() return active end
+assert(sticky(pause[40]) == pause[40], "legacy native chat editor loses focus")
+GetCurrentKeyBoardFocus = nil
+assert(not sticky(pause[40]), "focus API is optional")
+print("TapPad background clicks preserve native chat focus and allow ordinary click-away")
