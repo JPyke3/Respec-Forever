@@ -158,7 +158,7 @@ Before you play, open **Add-ons → Respec Voice → Spoken language**. Choose t
 
 English uses Whisper base.en. Spanish, French, German, Italian, Portuguese, Russian, Korean and Chinese share one multilingual Whisper base download. Once a model is installed, you can switch between its languages offline. The AppImage includes the recognizer. Your system needs PipeWire’s `pw-record`.
 
-**During play**, hold the left bumper, then hold the left face button for about half a second. That's **L + Y** on Thor's Nintendo layout or **LB + X** on Odin's Xbox layout. A microphone marks the shortcut on the bumper's targeting wing when the slot is free. Speak when **Listening** appears. Release both buttons to open WoW chat with an unsent draft.
+**During play**, hold the left bumper, then hold the left face button for about half a second. That's **L1 + Y** on Thor's Nintendo layout or **LB + X** on Odin's Xbox layout. A microphone marks the shortcut on the bumper's targeting wing when the slot is free. Speak when **Listening** appears. Release both buttons to open WoW chat with an unsent draft.
 
 Wait for the transcript to finish and check the text and destination. Use WoW's **Send** or **Back** button. Back keeps the draft. The button hints follow the chat window and hide if there is no room around it.
 
@@ -170,7 +170,7 @@ Respec Voice uses WoW's default `/` binding to open chat. If you changed that bi
 
 **In companion Chat**, choose a destination beside the microphone. Hold the same shortcut as in gameplay, hold the microphone on screen or hold **F5** with the companion focused. Release to review. Choose **Edit** to correct the text, then **Send** or **Copy draft**. Use **Type** for the keyboard or **Quick chat** for saved phrases.
 
-The companion follows the preset you choose in WoW. The add-on lists Xbox button names. Chat shows your controller's labels. With the shortcut off or a custom key the companion can't use, you can still hold the microphone or **F5**.
+The add-on lists Xbox button names. The microphone in companion Chat shows the matching button icons for your layout. If you change the preset in WoW, the icons change with it. With the shortcut off or a custom key the companion can't use, you can still hold the microphone or **F5**.
 
 Live captions appear over WoW as you speak, including when you start from gameplay. In companion Chat they appear in the draft area. Words can change as Whisper hears more. Release to get an editable draft. Check names before you send it. Closing WoW chat cancels dictation. In companion Chat, **Back**, **Escape** or **Cancel** discards the recording or restores the previous draft.
 

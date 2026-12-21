@@ -346,6 +346,11 @@ pub(crate) enum TalkShoulder {
     Right,
 }
 
+pub(crate) struct TalkHint {
+    face: Badge,
+    shoulder: Option<(&'static str, glyph::Shoulder)>,
+}
+
 impl TalkShortcut {
     pub(crate) fn read(fields: &Value) -> Option<Self> {
         let binding = &fields["actionbar"]["hudS"]["voice"];
@@ -362,13 +367,25 @@ impl TalkShortcut {
         Some(Self { face, shoulder })
     }
 
-    pub(crate) fn label(self, display: Display) -> String {
-        let face = display.command_badge(self.face);
-        let (shoulders, _) = display.glyphs.shoulders();
-        match self.shoulder {
-            Some(TalkShoulder::Left) => format!("{} + {}", shoulders[0], face.symbol),
-            Some(TalkShoulder::Right) => format!("{} + {}", shoulders[1], face.symbol),
-            None => face.symbol.into(),
+    pub(crate) fn hint(self, display: Display) -> TalkHint {
+        let shoulder = self.shoulder.map(|side| {
+            let (art, glyphs) = if display.glyphs == Glyphs::Xbox {
+                (["pad_ltr_lshoulder", "pad_ltr_rshoulder"], Glyphs::Xbox)
+            } else {
+                (
+                    ["pad_shp_lshoulder", "pad_shp_rshoulder"],
+                    Glyphs::PlayStation,
+                )
+            };
+            let index = match side {
+                TalkShoulder::Left => 0,
+                TalkShoulder::Right => 1,
+            };
+            (art[index], glyphs.bumpers()[index])
+        });
+        TalkHint {
+            face: display.command_badge(self.face),
+            shoulder,
         }
     }
 }
@@ -765,38 +782,58 @@ mod tests {
             glyphs: Glyphs::Xbox,
             ..nintendo
         };
+        let playstation = Display {
+            glyphs: Glyphs::PlayStation,
+            ..xbox
+        };
         let read = |voice| {
             TalkShortcut::read(&serde_json::json!({"actionbar": {"hudS": {"voice": voice}}}))
         };
+        let art = |shortcut: TalkShortcut, display| {
+            let hint = shortcut.hint(display);
+            (hint.shoulder.map(|(art, _)| art), hint.face.art)
+        };
 
-        for (voice, face, shoulder, switch_label, xbox_label) in [
+        for (voice, switch_art, xbox_art, playstation_art) in [
             (
                 serde_json::json!({"face": "PAD3", "shoulder": "PADLSHOULDER"}),
-                Face::X,
-                Some(TalkShoulder::Left),
-                "L1 + Y",
-                "LB + X",
+                (Some("pad_shp_lshoulder"), "pad_rev_y"),
+                (Some("pad_ltr_lshoulder"), "pad_ltr_x"),
+                (Some("pad_shp_lshoulder"), "pad_shp_square"),
             ),
             (
                 serde_json::json!({"face": "PAD2", "shoulder": "PADRSHOULDER"}),
-                Face::B,
-                Some(TalkShoulder::Right),
-                "R + A",
-                "RB + B",
+                (Some("pad_shp_rshoulder"), "pad_rev_a"),
+                (Some("pad_ltr_rshoulder"), "pad_ltr_b"),
+                (Some("pad_shp_rshoulder"), "pad_shp_circle"),
             ),
             (
                 serde_json::json!({"face": "PAD4", "shoulder": "PADLSHOULDER"}),
-                Face::Y,
-                Some(TalkShoulder::Left),
-                "L + X",
-                "LB + Y",
+                (Some("pad_shp_lshoulder"), "pad_rev_x"),
+                (Some("pad_ltr_lshoulder"), "pad_ltr_y"),
+                (Some("pad_shp_lshoulder"), "pad_shp_triangle"),
             ),
-            (serde_json::json!({"face": "PAD3"}), Face::X, None, "Y", "X"),
+            (
+                serde_json::json!({"face": "PAD3"}),
+                (None, "pad_rev_y"),
+                (None, "pad_ltr_x"),
+                (None, "pad_shp_square"),
+            ),
         ] {
             let shortcut = read(voice).unwrap();
-            assert_eq!(shortcut, TalkShortcut { face, shoulder });
-            assert_eq!(shortcut.label(nintendo), switch_label);
-            assert_eq!(shortcut.label(xbox), xbox_label);
+            assert_eq!(art(shortcut, nintendo), switch_art);
+            assert_eq!(art(shortcut, xbox), xbox_art);
+            assert_eq!(art(shortcut, playstation), playstation_art);
+            assert_eq!(
+                art(
+                    shortcut,
+                    Display {
+                        glyphs: Glyphs::Auto,
+                        ..nintendo
+                    }
+                ),
+                switch_art
+            );
         }
         let swapped = Display {
             steam_swapped: true,
@@ -804,7 +841,10 @@ mod tests {
         };
         let default =
             read(serde_json::json!({"face": "PAD3", "shoulder": "PADLSHOULDER"})).unwrap();
-        assert_eq!(default.label(swapped), "L + X");
+        assert_eq!(
+            art(default, swapped),
+            (Some("pad_shp_lshoulder"), "pad_rev_x")
+        );
         assert_eq!(TalkShortcut::read(&Value::Null), None);
         for voice in [
             Value::Bool(false),

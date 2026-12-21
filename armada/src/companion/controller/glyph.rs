@@ -1,7 +1,26 @@
-use super::{Badge, Display};
+use super::{Badge, Display, TalkHint};
 use crate::companion::paint::{self, label, outline, polygon};
 use iced::widget::canvas::{self, Path};
-use iced::{Color, Element, Font, Point, Rectangle, Renderer, Theme, Vector, mouse};
+use iced::widget::{image, row, text};
+use iced::{Alignment, Color, Element, Font, Point, Rectangle, Renderer, Theme, Vector, mouse};
+
+impl TalkHint {
+    pub(crate) fn view<M: 'static>(
+        self,
+        kit: impl Fn(&str) -> Option<image::Handle>,
+    ) -> Element<'static, M> {
+        const SIZE: f32 = 25.;
+        let artwork = |handle| image(handle).width(SIZE).height(SIZE).into();
+        let mut chord = row![].spacing(4).align_y(Alignment::Center);
+        if let Some((art, fallback)) = self.shoulder {
+            let shoulder = kit(art).map_or_else(|| fallback.view(SIZE), artwork);
+            chord = chord.push(shoulder).push(text("+").size(17));
+        }
+        let face =
+            kit(self.face.art).map_or_else(|| ButtonGlyph::Face(self.face).view(SIZE), artwork);
+        chord.push(face).into()
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum ButtonGlyph {

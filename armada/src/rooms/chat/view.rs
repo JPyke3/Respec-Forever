@@ -491,24 +491,36 @@ impl State {
         )
     }
 
-    fn mic(&self, shortcut: Option<&str>, width: Length) -> Pane<'static> {
-        let label = match &self.talk {
-            Some(speech) if speech.talk.recording() => tr("Listening").into(),
-            Some(_) => tr("Transcribing").into(),
-            None => shortcut.map_or_else(
-                || tr("Hold to Talk").to_owned(),
-                |shortcut| tr_format("Hold {shortcut} to talk", &[("shortcut", &shortcut)]),
-            ),
-        };
-        let contents = row![
-            canvas::Canvas::new(Mic).width(22).height(22),
+    fn mic(&self, shortcut: Option<Pane<'static>>, width: Length) -> Pane<'static> {
+        let caption = |label: &'static str| {
             text(label)
                 .shaping(Shaping::Advanced)
                 .size(17)
-                .wrapping(text::Wrapping::WordOrGlyph),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center);
+                .wrapping(text::Wrapping::WordOrGlyph)
+        };
+        let contents = row![canvas::Canvas::new(Mic).width(22).height(22)]
+            .spacing(8)
+            .align_y(Alignment::Center);
+        let contents = if let Some(speech) = &self.talk {
+            contents.push(caption(tr(if speech.talk.recording() {
+                "Listening"
+            } else {
+                "Transcribing"
+            })))
+        } else if let Some(shortcut) = shortcut
+            && let Some((before, after)) = tr("Hold {shortcut} to talk").split_once("{shortcut}")
+        {
+            let phrase = |part: &'static str| {
+                let part = part.trim();
+                (!part.is_empty()).then(|| caption(part))
+            };
+            contents
+                .push_maybe(phrase(before))
+                .push(shortcut)
+                .push_maybe(phrase(after))
+        } else {
+            contents.push(caption(tr("Hold to Talk")))
+        };
         press_button(
             action(
                 container(contents)
@@ -527,7 +539,7 @@ impl State {
         )
     }
 
-    pub(crate) fn voice_controls(&self, shortcut: Option<&str>) -> Option<Pane<'static>> {
+    pub(crate) fn voice_controls(&self, shortcut: Option<Pane<'static>>) -> Option<Pane<'static>> {
         (self.copy_whisper.is_none()).then(|| {
             if self.review.is_some() {
                 return control("Cancel", false, Message::CancelSpeech);
@@ -544,7 +556,7 @@ impl State {
         })
     }
 
-    fn room_voice(&self, shortcut: Option<&str>, ui_scale: f32) -> Pane<'_> {
+    fn room_voice(&self, shortcut: Option<Pane<'static>>, ui_scale: f32) -> Pane<'_> {
         let (target, picker) = match &self.talk {
             Some(speech) => (&speech.target, None),
             None => (&self.tabs.prefs.talk, Some(Menu::Talk)),
@@ -754,7 +766,7 @@ impl State {
         controls: Option<&InputControls>,
         options: Options,
         layout: Layout,
-        shortcut: Option<&str>,
+        shortcut: Option<Pane<'static>>,
     ) -> Pane<'a> {
         let composer = match (layout, &self.talk) {
             (Layout::Pod, Some(speech)) => {
