@@ -2,6 +2,7 @@ local function noop() end
 
 local now, focus, active = 100, nil, nil
 local keyDown, moving, placed = false, false, false
+local primary, secondary = "F7", "CTRL-F8"
 local reject, wire, buffered, bytes = nil, {}, {}, 0
 local mic, badge, caption
 
@@ -71,7 +72,7 @@ GetCurrentKeyBoardFocus = function() return focus end
 GetTime = function() return now end
 GetBindingKey = function(command)
     assert(command == "RESPECVOICE_HOLD")
-    return "F7", "CTRL-F8"
+    return primary, secondary
 end
 IsKeyDown = function(key) return key == "F8" and keyDown end
 SendChatMessage = function() error("voice sent chat") end
@@ -302,4 +303,188 @@ bind("up")
 expect("up")
 chat:fire("OnHide")
 expect("cancel")
-print("Respec Voice hold, draft safety, buffered log, and failure behavior passed")
+
+local device, connected, broken = 1, true, false
+local buttons, probes = { false, false, false, false }, 0
+local modifier, emulated
+IsAltKeyDown = function() return modifier == "ALT" end
+IsControlKeyDown = function() return modifier == "CTRL" end
+IsShiftKeyDown = function() return modifier == "SHIFT" end
+GetCVar = function(name) return emulated == name and "PAD3" or "none" end
+C_GamePad = {
+    GetActiveDeviceID = function() return device end,
+    GetCombinedDeviceID = function() return 0 end,
+    ButtonBindingToIndex = function(binding)
+        assert(binding == "PAD3")
+        return 3
+    end,
+    GetDeviceMappedState = function(id)
+        assert(id == (device or 0), "wrong gamepad device sampled")
+        probes = probes + 1
+        if broken then error("unavailable mapped state") end
+        if connected then return { buttons = buttons } end
+    end,
+}
+
+local function west(down)
+    buttons[4] = down
+    advance(0.01)
+end
+
+primary, secondary = nil, nil
+focus = nil
+west(true)
+focus = elsewhere
+west(true)
+unchanged()
+assert(focus == elsewhere and probes == 0, "fallback must stay idle outside native chat")
+activate(chat)
+west(true)
+unchanged()
+west(false)
+west(true)
+expect("down")
+status("Listening")
+advance(0.01)
+unchanged()
+west(false)
+expect("up")
+status("Processing")
+chat.text = "west draft café"
+chat:fire("OnTextChanged", true)
+advance(0.30)
+status(nil)
+assert(focus == chat and chat.text == "west draft café")
+unchanged()
+
+focus = nil
+chat:fire("OnEditFocusLost")
+buttons[4] = true
+activate(chat)
+advance(0.01)
+unchanged()
+west(false)
+west(true)
+expect("down")
+focus = nil
+chat:fire("OnEditFocusLost")
+expect("cancel")
+activate(chat)
+west(true)
+west(false)
+unchanged()
+
+for _, chord in ipairs({ "ALT", "CTRL", "SHIFT", "PAD" }) do
+    modifier = chord
+    buttons[1] = chord == "PAD"
+    west(true)
+    modifier, buttons[1] = nil, false
+    west(true)
+    west(false)
+    unchanged()
+end
+emulated = "GamePadEmulateCtrl"
+west(true)
+emulated = nil
+west(true)
+west(false)
+unchanged()
+
+for slot = 1, 2 do
+    if slot == 1 then primary = "F7" else secondary = "CTRL-F8" end
+    west(true)
+    primary, secondary = nil, nil
+    west(true)
+    west(false)
+    unchanged()
+end
+
+primary = "F7"
+mic:event("UPDATE_BINDINGS")
+primary = nil
+mic:event("UPDATE_BINDINGS")
+west(true)
+unchanged()
+west(false)
+device = 2
+west(true)
+unchanged()
+west(false)
+west(true)
+expect("down")
+connected = false
+mic:event("GAME_PAD_DISCONNECTED")
+expect("cancel")
+west(false)
+unchanged()
+device, connected = nil, true
+west(true)
+unchanged()
+west(false)
+west(true)
+expect("down")
+broken = true
+advance(0.01)
+expect("cancel")
+broken = false
+west(true)
+west(nil)
+west(true)
+unchanged()
+
+west(false)
+west(true)
+expect("down")
+press()
+expect("cancel", 1)
+expect("down")
+west(false)
+unchanged()
+release()
+expect("up")
+chat:fire("OnKeyDown", "BACKSPACE")
+expect("cancel")
+
+west(false)
+west(true)
+expect("down")
+secondary, keyDown = "CTRL-F8", true
+bind("down")
+expect("cancel", 1)
+expect("down")
+west(false)
+unchanged()
+keyDown = false
+advance(0.01)
+expect("up")
+bind("up")
+unchanged()
+chat:fire("OnKeyDown", "BACKSPACE")
+expect("cancel")
+secondary = nil
+
+west(false)
+west(true)
+expect("down")
+advance(30)
+expect("cancel")
+status("Hold timed out")
+west(true)
+west(false)
+unchanged()
+reject = "down"
+west(true)
+status("Voice unavailable")
+reject = nil
+west(true)
+west(false)
+unchanged()
+west(true)
+expect("down")
+mic:event("UPDATE_BINDINGS")
+expect("cancel")
+west(true)
+west(false)
+unchanged()
+
+print("Respec Voice manual and west holds, focus and device safety, draft, and failures passed")

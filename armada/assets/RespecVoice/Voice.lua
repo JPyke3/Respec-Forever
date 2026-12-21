@@ -4,6 +4,7 @@ BINDING_NAME_RESPECVOICE_HOLD = "Hold to Talk"
 local HOLD_SECONDS = 30
 local PROCESS_SECONDS = 75
 local CHAR_QUIET_SECONDS = 0.25
+local WEST_BUTTON = "PAD3"
 local PAD = "RespecVoice pad " .. string.rep("x", 500)
 local PAD_LINES = math.ceil(61440 / (500 + 29))
 
@@ -31,7 +32,7 @@ backdrop:SetColorTexture(0.07, 0.06, 0.09, 0.96)
 local caption = badge:CreateFontString(nil, "ARTWORK", "GameFontNormal")
 caption:SetPoint("CENTER")
 
-local held, session, noticeUntil, tick
+local held, session, noticeUntil, westArmed
 local lastId = 0
 local watched = setmetatable({}, { __mode = "k" })
 
@@ -41,9 +42,6 @@ local function show(message, r, g, b, seconds)
     badge:SetSize(caption:GetStringWidth() + 20, 26)
     badge:SetShown(message ~= nil)
     noticeUntil = seconds and GetTime() + seconds or nil
-    if session or (held and held.key) or noticeUntil then
-        button:SetScript("OnUpdate", tick)
-    end
 end
 
 local function emit(id, action)
@@ -62,6 +60,7 @@ local function emit(id, action)
 end
 
 local function cancel(message)
+    if held and held.west then held = nil end
     if not session then return end
     local id = session.id
     session = nil
@@ -73,16 +72,25 @@ local function cancel(message)
     end
 end
 
+local function resetWest()
+    westArmed = nil
+    if held and held.west then cancel() end
+end
+
 local function focused(box)
     return box:IsVisible() and box:HasFocus() and GetCurrentKeyBoardFocus() == box
 end
 
+local function activeChat()
+    local active = ChatFrameUtil and ChatFrameUtil.GetActiveWindow or ChatEdit_GetActiveWindow
+    return active()
+end
+
 local function openChat()
     local chat = ChatFrameUtil
-    local active = chat and chat.GetActiveWindow or ChatEdit_GetActiveWindow
     local choose = chat and chat.ChooseBoxForSend or ChatEdit_ChooseBoxForSend
     local activate = chat and chat.ActivateChat or ChatEdit_ActivateChat
-    local box = active()
+    local box = activeChat()
     local focus = GetCurrentKeyBoardFocus()
     if focus and focus ~= box then return end
     if not box then box = choose() end
@@ -92,6 +100,11 @@ end
 
 local function cancelForBox(box)
     if session and session.box == box then cancel() end
+end
+
+local function leaveBox(box)
+    if westArmed and westArmed.box == box then westArmed = nil end
+    cancelForBox(box)
 end
 
 local function textChanged(box, userInput)
@@ -105,31 +118,39 @@ local function textChanged(box, userInput)
 end
 
 local function watch(box)
-    if watched[box] then return end
-    box:HookScript("OnEditFocusLost", cancelForBox)
-    box:HookScript("OnHide", cancelForBox)
-    box:HookScript("OnMouseDown", cancelForBox)
-    box:HookScript("OnKeyDown", cancelForBox)
-    box:HookScript("OnTextChanged", textChanged)
-    watched[box] = true
+    if watched[box] == nil then
+        watched[box] = pcall(function()
+            box:HookScript("OnEditFocusLost", leaveBox)
+            box:HookScript("OnHide", leaveBox)
+            box:HookScript("OnMouseDown", cancelForBox)
+            box:HookScript("OnKeyDown", cancelForBox)
+            box:HookScript("OnTextChanged", textChanged)
+        end)
+    end
+    return watched[box]
 end
 
-local function begin(control, key)
+local function begin(control, key, west)
+    if not west then resetWest() end
     if held or not button:IsVisible() then return end
-    held = { control = control, key = key }
     cancel()
+    held = { control = control, key = key, west = west }
     if not C_Log or type(C_Log.LogMessage) ~= "function" then
         show("Voice unavailable", 0.37, 0.15, 0.18, 2)
         return
     end
 
-    local ok, box = pcall(openChat)
+    local ok, box = true, west and west.box
+    if not west then ok, box = pcall(openChat) end
     if not ok or not box then
         show("Focus game chat to talk", 0.37, 0.15, 0.18, 2)
         return
     end
 
-    watch(box)
+    if not watch(box) then
+        show("Voice unavailable", 0.37, 0.15, 0.18, 2)
+        return
+    end
     local now = GetTime()
     lastId = math.max(lastId + 1, math.floor(now * 1000))
     session = { id = lastId, box = box, phase = "listening", deadline = now + HOLD_SECONDS }
@@ -161,6 +182,71 @@ local function release(control)
     end
 end
 
+local function sampleWest()
+    local focus = GetCurrentKeyBoardFocus()
+    if not focus then return end
+    local box = activeChat()
+    if box ~= focus or not focused(box) then return end
+
+    local primary, secondary = GetBindingKey("RESPECVOICE_HOLD")
+    if primary ~= nil or secondary ~= nil then return end
+    if IsAltKeyDown() or IsControlKeyDown() or IsShiftKeyDown() then return end
+
+    local gamePad = C_GamePad
+    if not gamePad then return end
+    local device
+    if type(gamePad.GetActiveDeviceID) == "function" then device = gamePad.GetActiveDeviceID() end
+    if device == nil then device = gamePad.GetCombinedDeviceID() end
+    if type(device) ~= "number" or device < 0 or device % 1 ~= 0 then return end
+    local index = gamePad.ButtonBindingToIndex(WEST_BUTTON)
+    if type(index) ~= "number" or index < 0 or index % 1 ~= 0 then return end
+    index = index + 1
+    local state = gamePad.GetDeviceMappedState(device)
+    local buttons = state and state.buttons
+    if type(buttons) ~= "table" then return end
+    local westDown = buttons[index]
+    if westDown ~= true and westDown ~= false then return end
+    if westDown and (GetCVar("GamePadEmulateAlt") == WEST_BUTTON
+        or GetCVar("GamePadEmulateCtrl") == WEST_BUTTON
+        or GetCVar("GamePadEmulateShift") == WEST_BUTTON) then
+        return
+    end
+    for i, down in pairs(buttons) do
+        if i ~= index and down ~= false then return end
+    end
+    return box, device, index, westDown == true
+end
+
+local function pollWest()
+    if held and not held.west then return end
+    local ok, box, device, index, down = pcall(sampleWest)
+    if not ok or not box then
+        resetWest()
+        return
+    end
+
+    local scope = held and held.west or westArmed
+    local sameScope = scope and box == scope.box and device == scope.device and index == scope.index
+    if held then
+        if not sameScope then
+            resetWest()
+        elseif not down then
+            release("west")
+            if session then westArmed = scope end
+        end
+    elseif not down then
+        if not sameScope then
+            westArmed = watch(box) and { box = box, device = device, index = index } or nil
+        end
+    else
+        westArmed = nil
+        if sameScope then
+            begin("west", nil, scope)
+            if not session then held = nil end
+        end
+    end
+end
+
 local function physicalKey(binding)
     if not binding then return end
     for modifier in binding:gmatch("([^-]+)-") do
@@ -171,8 +257,9 @@ local function physicalKey(binding)
     if ok and down == true then return binding end
 end
 
-tick = function(self)
-    local now = GetTime()
+local function tick()
+    pollWest()
+    local now = (session or noticeUntil) and GetTime()
     if session then
         if not focused(session.box) then
             cancel()
@@ -189,13 +276,10 @@ tick = function(self)
         if ok and down ~= true then release("binding") end
     end
     if noticeUntil and now >= noticeUntil then show() end
-    if not session and not (held and held.key) and not noticeUntil then
-        self:SetScript("OnUpdate", nil)
-    end
 end
 
 function RespecVoice_Hold(keystate)
-    if keystate == "down" and not held then
+    if keystate == "down" and (not held or held.west) then
         local primary, secondary = GetBindingKey("RESPECVOICE_HOLD")
         begin("binding", physicalKey(primary) or physicalKey(secondary))
     elseif keystate == "up" then
@@ -220,12 +304,14 @@ end)
 button:SetScript("OnEnter", function(self)
     GameTooltip:SetOwner(self, "ANCHOR_TOPRIGHT")
     GameTooltip:SetText("Respec Voice")
-    GameTooltip:AddLine("Hold to talk. Release to draft.", 1, 1, 1)
+    GameTooltip:AddLine("Hold to see live captions. Release to draft.", 1, 1, 1)
+    GameTooltip:AddLine("With Hold to Talk unbound, hold the west face button by itself in focused game chat.", 1, 1, 1, true)
     GameTooltip:AddLine("Right-drag to move. Bind Hold to Talk in Key Bindings.", 1, 1, 1, true)
     GameTooltip:Show()
 end)
 button:SetScript("OnLeave", function() GameTooltip:Hide() end)
 local function stop()
+    westArmed = nil
     held = nil
     cancel()
 end
@@ -233,7 +319,23 @@ button:SetScript("OnHide", stop)
 button:RegisterEvent("GLOBAL_MOUSE_UP")
 button:RegisterEvent("PLAYER_LEAVING_WORLD")
 button:RegisterEvent("PLAYER_LOGOUT")
+local westEvents = {
+    UPDATE_BINDINGS = true,
+    GAME_PAD_CONNECTED = true,
+    GAME_PAD_DISCONNECTED = true,
+    GAME_PAD_CONFIGS_CHANGED = true,
+}
+for event in pairs(westEvents) do
+    pcall(button.RegisterEvent, button, event)
+end
 button:SetScript("OnEvent", function(_, event, mouseButton)
-    if event == "GLOBAL_MOUSE_UP" then mouseUp(mouseButton) else stop() end
+    if event == "GLOBAL_MOUSE_UP" then
+        mouseUp(mouseButton)
+    elseif westEvents[event] then
+        resetWest()
+    else
+        stop()
+    end
 end)
+button:SetScript("OnUpdate", tick)
 show()
