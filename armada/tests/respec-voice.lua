@@ -29,6 +29,7 @@ local function widget(parent)
             if wasVisible and not self:IsVisible() then self:fire("OnHide") end
         end,
         IsVisible = function(self) return self.visible and (not parent or parent:IsVisible()) end,
+        IsShown = function(self) return self.visible end,
         HasFocus = function(self) return focus == self end,
         CreateTexture = function()
             return { SetAllPoints = noop, SetAtlas = noop, SetSize = noop, SetPoint = noop, SetColorTexture = noop }
@@ -71,10 +72,15 @@ end
 
 local chat, elsewhere = widget(), widget()
 local function openNativeChat() focus, active = chat, chat end
+local violations = 0
+local function forbidden()
+    violations = violations + 1
+    error("voice changed focus, sent chat or took over a binding")
+end
 ChatFrameUtil = {
     GetActiveWindow = function() return active end,
     ChooseBoxForSend = function() return chat end,
-    ActivateChat = function(box) focus, active = box, box end,
+    ActivateChat = forbidden,
 }
 local stickyEvent = "UI.QueryStickyFocusFrames"
 local stickyCallback, stickyOwner
@@ -91,14 +97,22 @@ GetBindingKey = function(command)
     return primary, secondary
 end
 IsKeyDown = function(key) return key == "F8" and keyDown end
-SendChatMessage = function() error("voice sent chat") end
+SetBinding, SetOverrideBinding, SetOverrideBindingClick = forbidden, forbidden, forbidden
+SendChatMessage = forbidden
 C_ChatInfo = { SendChatMessage = SendChatMessage }
 
 local function log(line)
     local action = line:match("^RSV1|%d+|(%a+)$")
     if action then
-        assert(action == "down" or action == "up" or action == "cancel", line)
-        if action ~= "cancel" then assert(focus == chat, action .. " was written without chat focus") end
+        if action == "open" then
+            assert(focus == nil, "asked to open chat over an editor")
+        elseif action == "ready" then
+            assert(focus == chat and active == chat and chat.text == "", "accepted an unsafe draft target")
+        elseif action == "up" or action == "down" and focus then
+            assert(focus == chat and active == chat, action .. " was written in another editor")
+        else
+            assert(action == "down" or action == "cancel", line)
+        end
         if action == reject then return false end
     else
         assert(line:match("^RespecVoice pad x+$"), "unexpected log content")
@@ -139,6 +153,7 @@ Settings = {
     end,
     CreateCheckbox = function(category, setting, tooltip)
         assert(category == options and type(tooltip) == "string" and not checkboxes[setting.label])
+        setting.tooltip = tooltip
         checkboxes[setting.label] = setting
     end,
     RegisterAddOnCategory = function(category) registeredOptions = category end,
@@ -159,7 +174,15 @@ assert(RespecVoiceDB == nil and registeredOptions == nil, "settings must wait fo
 controller:event("ADDON_LOADED", "RespecVoice")
 assert(registeredOptions and registeredOptions.name == "Respec Voice")
 local showMicrophone = assert(checkboxes["Show microphone button"])
-local holdLeft = assert(checkboxes["Hold left face button in chat"])
+local holdLeft = assert(checkboxes["Hold left face button to talk"])
+assert(holdLeft.tooltip:find("Tap") and holdLeft.tooltip:find("gameplay"))
+local tooltipLines = {}
+GameTooltip = {
+    SetOwner = noop, SetText = noop, Show = noop,
+    AddLine = function(_, line) tooltipLines[line] = true end,
+}
+mic:fire("OnEnter")
+assert(tooltipLines[holdLeft.tooltip], "the mic tooltip should explain the gameplay shortcut")
 assert(showMicrophone:GetValue() == true and holdLeft:GetValue() == true and mic:IsVisible())
 
 local bindings = assert(io.open(dir .. "Bindings.xml"))
@@ -386,6 +409,7 @@ expect("cancel")
 status("Voice unavailable")
 reject = nil
 
+local chatFrameUtil = ChatFrameUtil
 ChatEdit_GetActiveWindow = ChatFrameUtil.GetActiveWindow
 ChatEdit_ChooseBoxForSend = ChatFrameUtil.ChooseBoxForSend
 ChatEdit_ActivateChat = ChatFrameUtil.ActivateChat
@@ -411,6 +435,7 @@ local modifier, emulated
 IsAltKeyDown = function() return modifier == "ALT" end
 IsControlKeyDown = function() return modifier == "CTRL" end
 IsShiftKeyDown = function() return modifier == "SHIFT" end
+IsMetaKeyDown = function() return modifier == "META" end
 GetCVar = function(name) return emulated == name and "PAD3" or "none" end
 C_GamePad = {
     GetActiveDeviceID = function() return device end,
@@ -438,7 +463,7 @@ west(true)
 focus = elsewhere
 west(true)
 unchanged()
-assert(focus == elsewhere and probes == 0, "fallback must stay idle outside native chat")
+assert(focus == elsewhere and probes == 0, "fallback must stay idle before entering the world or in another editor")
 openNativeChat()
 west(true)
 unchanged()
@@ -640,6 +665,283 @@ expect("up")
 chat:fire("OnKeyDown", "BACKSPACE")
 expect("cancel")
 
+ChatFrameUtil = chatFrameUtil
+chat, device = widget(), 1
+local slashBinding = "OPENCHATSLASH"
+GetBindingAction = function(key, overrides)
+    assert(key == "/" and overrides == true, "must check the effective slash binding")
+    return slashBinding
+end
+local panel, holder, scans = nil, nil, 0
+GetUIPanel = function(slot)
+    scans = scans + 1
+    if slot == "center" then return panel end
+end
+WowCompanion = { capture = { state = function() return { holder = holder } end } }
+GamepadMode = { FrameControlsManager = { shownFrames = {} } }
+GameMenuFrame, WorldFrame = widget(), widget()
+GameMenuFrame.visible = false
+local clears = 0
+function chat:GetText() return self.text end
+function chat:GetCursorPosition() return self.cursor end
+function chat:SetText(value)
+    clears = clears + 1
+    assert(self == focus and active == self and self.text == "/" and self.cursor == 1 and value == "")
+    self.text, self.cursor = value, 0
+    self:fire("OnTextChanged", false)
+end
+local function gameplay()
+    focus, active = nil, nil
+    west(false)
+end
+local function record()
+    gameplay()
+    west(true)
+    advance(0.45)
+    expect("down")
+    status("Listening")
+    assert(focus == nil)
+end
+local function requestChat()
+    record()
+    west(false)
+    expect("open")
+    assert(focus == nil and active == nil)
+end
+local function nativeText(text, cursor)
+    openNativeChat()
+    chat.text, chat.cursor = text, cursor or #text
+    chat:fire("OnTextChanged", false)
+end
+
+gameplay()
+west(true)
+controller:event("PLAYER_ENTERING_WORLD")
+advance(1)
+advance(1)
+west(false)
+unchanged()
+assert(scans == 0, "idle frames scanned UI panels")
+west(true)
+west(false)
+unchanged()
+west(true)
+advance(0.44)
+west(false)
+unchanged()
+for _, block in ipairs({
+    function(on) secondary = on and "F7" or nil end,
+    function(on) buttons[2] = on end,
+    function(on) modifier = on and "SHIFT" or nil end,
+    function(on) modifier = on and "META" or nil end,
+    function(on) GameMenuFrame.visible = on end,
+    function(on) panel = on and elsewhere or nil end,
+    function(on) GamepadMode.FrameControlsManager.shownFrames = on and { elsewhere } or {} end,
+    function(on) holder = on and "pad:chat" or nil end,
+    function(on) WorldFrame.visible = not on end,
+    function(on) focus = on and elsewhere or nil end,
+    function(on) device = on and 2 or 1 end,
+    function(on) holdLeft:SetValue(not on) end,
+}) do
+    west(true)
+    block(true)
+    advance(0.2)
+    block(false)
+    advance(1)
+    west(false)
+    unchanged()
+
+    record()
+    block(true)
+    west(false)
+    expect("cancel")
+    block(false)
+    west(false)
+    unchanged()
+
+    requestChat()
+    block(true)
+    advance(0.01)
+    expect("cancel")
+    block(false)
+    west(false)
+    unchanged()
+end
+west(true)
+openNativeChat()
+advance(1)
+unchanged()
+record()
+openNativeChat()
+advance(0.01)
+expect("cancel")
+west(false)
+unchanged()
+record()
+controller:event("GAME_PAD_DISCONNECTED")
+expect("cancel")
+west(false)
+unchanged()
+record()
+advance(30)
+expect("cancel")
+status("Hold timed out")
+west(false)
+unchanged()
+record()
+slashBinding = "ACTIONBUTTON1"
+west(false)
+expect("cancel")
+status("Open chat and hold again")
+slashBinding = "OPENCHATSLASH"
+record()
+reject = "open"
+west(false)
+expect("cancel")
+status("Voice unavailable")
+reject = nil
+requestChat()
+controller:event("UPDATE_BINDINGS")
+expect("cancel")
+requestChat()
+controller:SetShown(false)
+expect("cancel")
+controller:SetShown(true)
+requestChat()
+controller:event("PLAYER_LEAVING_WORLD")
+expect("cancel")
+gameplay()
+west(true)
+advance(1)
+unchanged()
+controller:event("PLAYER_ENTERING_WORLD")
+requestChat()
+focus = elsewhere
+advance(0.01)
+expect("cancel")
+assert(focus == elsewhere)
+requestChat()
+local unwatchable = widget()
+unwatchable.HookScript = function() error("hooks unavailable") end
+unwatchable.GetText = function() return "/" end
+unwatchable.GetCursorPosition = function() return 1 end
+unwatchable.SetText = forbidden
+focus, active = unwatchable, unwatchable
+advance(0.01)
+expect("cancel")
+requestChat()
+nativeText("/")
+active = elsewhere
+advance(0.01)
+expect("cancel")
+requestChat()
+nativeText("draft")
+advance(0.01)
+expect("cancel")
+assert(chat.text == "draft")
+requestChat()
+nativeText("/", 0)
+advance(0.01)
+expect("cancel")
+requestChat()
+nativeText("/")
+advance(2)
+expect("cancel")
+status("Open chat and hold again")
+assert(chat.text == "/" and clears == 0, "an expired request cleared chat")
+local clearSlash = chat.SetText
+for _, failClear in ipairs({
+    noop,
+    function(self) self.text, focus = "", elsewhere end,
+    function(self)
+        self.text = ""
+        self:fire("OnHide")
+    end,
+}) do
+    requestChat()
+    chat.SetText = failClear
+    nativeText("/")
+    advance(0.01)
+    expect("cancel")
+end
+chat.SetText = clearSlash
+chat.chatFrame = widget()
+requestChat()
+nativeText("/")
+GamepadMode.FrameControlsManager.shownFrames = {chat.chatFrame, elsewhere}
+advance(0.01)
+expect("cancel")
+assert(chat.text == "/")
+GamepadMode.FrameControlsManager.shownFrames = {}
+requestChat()
+nativeText("")
+advance(0.01)
+unchanged()
+focus = nil
+chat:fire("OnEditFocusLost")
+expect("cancel")
+requestChat()
+advance(0.5)
+nativeText("")
+GamepadMode.FrameControlsManager.shownFrames = {chat.chatFrame}
+advance(0.5)
+unchanged()
+nativeText("/")
+advance(0.1)
+expect("ready")
+GamepadMode.FrameControlsManager.shownFrames = {}
+status("Processing")
+assert(clears == 1 and chat.text == "" and focus == chat)
+chat.text = "unsent draft"
+chat:fire("OnTextChanged", true)
+advance(0.25)
+status(nil)
+assert(focus == chat and chat.text == "unsent draft")
+unchanged()
+requestChat()
+nativeText("/")
+advance(0.01)
+expect("ready")
+chat:fire("OnKeyDown", "BACKSPACE")
+expect("cancel")
+assert(clears == 2)
+requestChat()
+nativeText("/")
+reject = "ready"
+advance(0.01)
+expect("cancel")
+status("Voice unavailable")
+reject = nil
+
+function chat:SetText(value)
+    assert(self.text == "/" and value == "")
+    self.text, self.cursor = value, 0
+end
+requestChat()
+nativeText("/")
+advance(0.01)
+advance(0.03)
+unchanged()
+chat:fire("OnTextChanged", false)
+advance(0.01)
+expect("ready")
+chat:fire("OnTextChanged", false)
+expect("cancel")
+requestChat()
+nativeText("/")
+advance(0.01)
+unchanged()
+chat.text = "my own draft"
+chat:fire("OnTextChanged", true)
+expect("cancel")
+assert(chat.text == "my own draft")
+requestChat()
+nativeText("/")
+advance(0.01)
+advance(2)
+expect("cancel")
+chat.SetText = clearSlash
+
 showMicrophone:SetValue(false)
 holdLeft:SetValue(false)
 local savedPreferences = RespecVoiceDB
@@ -663,4 +965,5 @@ advance(0.01)
 expect("up")
 status("Processing")
 
-print("Respec Voice holds, focus and device safety, drafts, failures, and saved options passed")
+assert(violations == 0)
+print("Respec Voice gameplay and focused holds, draft safety, failures, and saved options passed")

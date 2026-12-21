@@ -334,7 +334,7 @@ fn speech_help(download: &SpeechDownload) -> String {
     };
     let help = match model {
         Status::Ready | Status::Custom => {
-            "In chat, hold the left face button for live captions. Release to draft."
+            "Hold the left face button while playing. Speak when you see Listening, then release to draft."
         }
         _ => VOICE_HELP,
     };

@@ -57,6 +57,9 @@ IMPORT int PostMessageW(Handle, Dword, uintptr_t, intptr_t);
 #define WM_KEYDOWN 0x0100
 #define WM_KEYUP 0x0101
 #define WM_CHAR 0x0102
+#define KEYBOARD_PROBE 2
+#define OPEN_CHAT_SLASH 3
+#define VK_OEM_2 0xbf
 
 typedef struct {
     uint64_t published, deadline;
@@ -271,11 +274,16 @@ static int key(const KeyRequest *r) {
         else if (value == 13) scan = 0x1c;
         else if (value == 27) scan = 0x01;
         else return 2;
+    } else if (r->kind == KEYBOARD_PROBE && !value) {
+        return 0;
+    } else if (r->kind == OPEN_CHAT_SLASH && !value) {
+        value = VK_OEM_2;
+        scan = 0x35;
     } else return 2;
     Target first, again;
     if (!find(r->path, r->published, &first) || !find(r->path, r->published, &again)
             || !same(&first, &again) || !fresh(r->published, r->deadline)) return 3;
-    if (r->kind == 1) {
+    if (scan) {
         Dword flags = (scan << 16) | 1;
         if (!PostMessageW(first.window, WM_KEYDOWN, value, flags)) return 5;
         return PostMessageW(first.window, WM_KEYUP, value, flags | 0xc0000000u) ? 0 : 6;

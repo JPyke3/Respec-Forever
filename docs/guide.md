@@ -156,13 +156,15 @@ When you press **Send**, the add-on writes the message text and destination to t
 
 Before you play, open **Add-ons → Respec Voice → Download English model (60 MB)**. **Settings → Speech typing** opens the same controls. Respec verifies Whisper base.en and turns on dictation. Choose **Off** to keep the model for later. The AppImage includes the recognizer. Your system needs PipeWire’s `pw-record`.
 
-**In WoW**, open the chat box first. Keep it focused and hold the microphone on screen or the left face button by itself. That’s **X** on Xbox layouts and **Y** on Nintendo layouts. Right-drag to move the microphone.
+**In WoW**, hold the left face button by itself for about half a second while playing. That’s **X** on Xbox layouts and **Y** on Nintendo layouts. WoW may still trigger the button’s usual game action when you first press it. Speak when **Listening** appears. When you release the button, Respec Voice opens chat and puts your draft there.
 
-In **Options → AddOns → Respec Voice**, you can hide the microphone or turn off the left face button shortcut. A custom **Respec Voice → Hold to Talk** binding in WoW’s **Key Bindings** overrides that shortcut. All three controls require an open chat box. Respec Voice works with enhancements on or off.
+Respec Voice uses WoW’s default `/` binding to open chat. If you changed that binding, open chat yourself and hold the microphone. With chat already open, the left face button starts recording immediately if chat keeps focus. On some layouts the button opens Chat Channels instead. Use the microphone in that case.
+
+The on-screen microphone and a custom **Respec Voice → Hold to Talk** binding both require a focused WoW chat box. A custom binding in WoW’s **Key Bindings** overrides the left face button shortcut. In **Options → AddOns → Respec Voice**, you can hide the microphone or turn off the shortcut. Right-drag to move the microphone. Respec Voice works with enhancements on or off.
 
 **In companion Chat**, choose a destination beside **Hold to Talk**. Hold the same left face button, **F5** with the companion focused, or the button on screen.
 
-Words appear as you speak, in a caption over WoW or in the companion draft area. They can change as Whisper hears more. Release to get an editable draft. Check names before you send it. Leaving WoW chat cancels dictation. In companion Chat, **Back**, **Escape** or **Cancel** discards the recording or restores the previous draft.
+Live captions appear over WoW as you speak, including when you start from gameplay. In companion Chat they appear in the draft area. Words can change as Whisper hears more. Release to get an editable draft. Check names before you send it. Closing WoW chat cancels dictation. In companion Chat, **Back**, **Escape** or **Cancel** discards the recording or restores the previous draft.
 
 Audio stays on your device. Respec removes temporary recordings and transcripts after use. On compatible Snapdragon handhelds the Hexagon build tries the NPU and retries on the CPU if it fails. To use a local multilingual model instead, set `DSF_WHISPER_MODEL` to its absolute path. This overrides the launcher setting.
 

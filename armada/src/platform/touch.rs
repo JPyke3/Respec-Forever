@@ -31,6 +31,8 @@ const PATH_OFFSET: usize = 56;
 const PACKET_SIZE: usize = PATH_OFFSET + 2 * PATH_CHARS;
 const KEYBOARD_TAG: u32 = 0x4453_4b42;
 const POINTER_TAG: u32 = 0x4453_5054;
+const KEYBOARD_PROBE: u32 = 2;
+const OPEN_CHAT_SLASH: u32 = 3;
 
 #[derive(Clone, Copy)]
 pub(crate) struct TouchAim {
@@ -580,25 +582,6 @@ impl WinePost {
         }
     }
 
-    pub(crate) fn type_draft(
-        &self,
-        text: &str,
-        mut focused: impl FnMut() -> bool,
-    ) -> io::Result<()> {
-        if text.len() > 255 || text.starts_with('/') || text.chars().any(char::is_control) {
-            return Err(io::Error::other("Invalid chat draft."));
-        }
-        let mut channel = self.channel()?;
-        let started = SystemTime::now();
-        for ch in text.chars() {
-            if !focused() {
-                return Err(io::Error::other("Chat focus changed."));
-            }
-            channel.send_key(TouchKey::Character(ch), started, started + POST_TIME)?;
-        }
-        Ok(())
-    }
-
     pub(crate) fn post_key(
         &self,
         key: TouchKey,
@@ -608,7 +591,7 @@ impl WinePost {
         self.channel()?.send_key(key, started, expires)
     }
 
-    fn channel(&self) -> io::Result<PostChannel<'_>> {
+    pub(crate) fn channel(&self) -> io::Result<PostChannel<'_>> {
         self.check_server()?;
         let directory = tempfile::Builder::new()
             .prefix(".dsf-input-")
@@ -697,7 +680,7 @@ fn verify_process(path: PathBuf, game: &Path, prefix: &Path, uid: u32) -> io::Re
     })
 }
 
-struct PostChannel<'a> {
+pub(crate) struct PostChannel<'a> {
     owner: &'a WinePost,
     requests: File,
     replies: File,
@@ -707,6 +690,46 @@ struct PostChannel<'a> {
 }
 
 impl PostChannel<'_> {
+    pub(crate) fn open_chat_slash(
+        &mut self,
+        started: SystemTime,
+        expires: SystemTime,
+        allowed: impl FnOnce() -> bool,
+    ) -> io::Result<()> {
+        self.wait_for_helper_ack(started, expires)?;
+        if !allowed() {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "Chat opening cancelled.",
+            ));
+        }
+        self.send(started, expires, &[KEYBOARD_TAG, OPEN_CHAT_SLASH, 0])
+    }
+
+    pub(crate) fn type_draft(
+        &mut self,
+        text: &str,
+        mut focused: impl FnMut() -> bool,
+    ) -> io::Result<()> {
+        if text.len() > 255 || text.starts_with('/') || text.chars().any(char::is_control) {
+            return Err(io::Error::other("Invalid chat draft."));
+        }
+        let started = SystemTime::now();
+        let expires = started + POST_TIME;
+        self.wait_for_helper_ack(started, expires)?;
+        for ch in text.chars() {
+            if !focused() {
+                return Err(io::Error::other("Chat focus changed."));
+            }
+            self.send_key(TouchKey::Character(ch), started, expires)?;
+        }
+        Ok(())
+    }
+
+    fn wait_for_helper_ack(&mut self, started: SystemTime, expires: SystemTime) -> io::Result<()> {
+        self.send(started, expires, &[KEYBOARD_TAG, KEYBOARD_PROBE, 0])
+    }
+
     fn send_key(
         &mut self,
         key: TouchKey,
@@ -995,6 +1018,75 @@ dd if="$pipe" bs=4096 count=1 status=none >> "$CAPTURE"
             assert_eq!(cell[..8], aim.left.to_le_bytes());
             assert_eq!(cell[8..], aim.right.to_le_bytes());
         }
+    }
+
+    #[test]
+    fn chat_slash_checks_permission_after_the_helper_starts() {
+        for allowed in [false, true] {
+            let fixture = fixture();
+            let now = SystemTime::now();
+            let mut channel = fixture.post.channel().unwrap();
+            let result = channel.open_chat_slash(now, now + POST_TIME, || {
+                let probe = fs::read(&fixture.capture).unwrap();
+                assert_eq!(probe.len(), PACKET_SIZE);
+                assert_eq!(&probe[16..28], b"BKSD\x02\0\0\0\0\0\0\0");
+                allowed
+            });
+            let packets = fs::read(&fixture.capture).unwrap();
+            if allowed {
+                result.unwrap();
+                assert_eq!(packets.len(), 2 * PACKET_SIZE);
+                assert_eq!(
+                    &packets[PACKET_SIZE + 16..PACKET_SIZE + 28],
+                    b"BKSD\x03\0\0\0\0\0\0\0"
+                );
+            } else {
+                assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Interrupted);
+                assert_eq!(packets.len(), PACKET_SIZE);
+            }
+        }
+    }
+
+    #[test]
+    fn one_chat_helper_can_open_then_type_but_never_submit() {
+        let fixture = fixture();
+        let mut keyboard = fixture.post.channel().unwrap();
+        let now = SystemTime::now();
+        keyboard
+            .open_chat_slash(now, now + POST_TIME, || true)
+            .unwrap();
+        for invalid in ["/quit", "ok\r", "\n", &"x".repeat(256)] {
+            assert!(keyboard.type_draft(invalid, || true).is_err());
+        }
+        keyboard.type_draft("ok", || true).unwrap();
+        let packets = fs::read(&fixture.capture).unwrap();
+        let keys: Vec<_> = packets
+            .chunks_exact(PACKET_SIZE)
+            .map(|packet| (packet[20], packet[24]))
+            .collect();
+        assert_eq!(keys, [(2, 0), (3, 0), (2, 0), (0, b'o'), (0, b'k')]);
+        assert!(!fixture.capture.with_extension("closed").exists());
+    }
+
+    #[test]
+    fn draft_checks_focus_after_startup_and_between_characters() {
+        let fixture = fixture();
+        let mut checks = 0;
+        let result = fixture.post.channel().unwrap().type_draft("AB", || {
+            checks += 1;
+            let packets = fs::read(&fixture.capture).unwrap();
+            assert_eq!(packets.len(), checks * PACKET_SIZE);
+            checks == 1
+        });
+        assert!(result.is_err());
+        assert_eq!(checks, 2);
+        let packets = fs::read(&fixture.capture).unwrap();
+        assert_eq!(packets.len(), 2 * PACKET_SIZE);
+        assert_eq!(&packets[16..28], b"BKSD\x02\0\0\0\0\0\0\0");
+        assert_eq!(
+            &packets[PACKET_SIZE + 16..PACKET_SIZE + 28],
+            b"BKSD\0\0\0\0A\0\0\0"
+        );
     }
 
     #[test]
