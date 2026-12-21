@@ -884,6 +884,63 @@ west(false)
 unchanged()
 assert(scans == 0, "idle frames scanned UI panels")
 local LB, RB, X = "PADLSHOULDER", "PADRSHOULDER", "PAD3"
+do
+    local changed = 0
+    WowCompanion.voiceBindingChanged = function() changed = changed + 1 end
+    local function expectShortcut(face, shoulder)
+        local binding = RespecVoice_GetTalkShortcut()
+        if face then
+            assert(binding and binding.face == face and binding.shoulder == shoulder)
+        else
+            assert(not binding, "an unavailable shortcut was published")
+        end
+    end
+    for id, expected in ipairs({ {X, LB}, {"PAD4", LB}, {"PAD2", LB}, {X, RB},
+        {"PAD4", RB}, {"PAD2", RB}, {X}, {} }) do
+        local before = changed
+        selectShortcut(id)
+        assert(changed == before + 1, "changing the preset must request an updated HUD")
+        expectShortcut(expected[1], expected[2])
+    end
+    primary = X
+    controller:event("UPDATE_BINDINGS")
+    assert(changed == 9)
+    expectShortcut(X)
+    primary = "CTRL-PAD2"
+    expectShortcut("PAD2", LB)
+    ctrlButton = RB
+    controller:event("CVAR_UPDATE", "GamePadEmulateCtrl")
+    assert(changed == 10)
+    expectShortcut("PAD2", RB)
+    ctrlButton = "PADLTRIGGER"
+    expectShortcut()
+    ctrlButton = LB
+    primary, secondary = nil, "CTRL-PAD4"
+    expectShortcut("PAD4", LB)
+    selectShortcut(1)
+    primary, secondary = "F7", nil
+    expectShortcut()
+    primary = "CTRL-SHIFT-PAD2"
+    expectShortcut()
+    primary = "PAD2"
+    expectShortcut()
+    primary = nil
+    expectShortcut(X, LB)
+    local copy = RespecVoice_GetTalkShortcut()
+    copy.face = "PAD4"
+    expectShortcut(X, LB)
+    local before = changed
+    controller:event("GAME_PAD_CONFIGS_CHANGED")
+    assert(changed == before + 1)
+    selectShortcut(X_ALONE)
+    before = changed
+    controller:event("PLAYER_LEAVING_WORLD")
+    assert(changed == before + 1)
+    expectShortcut()
+    controller:event("PLAYER_ENTERING_WORLD")
+    expectShortcut(X)
+    WowCompanion.voiceBindingChanged = nil
+end
 local function pad(...)
     for i = 1, 16 do buttons[i] = false end
     for _, key in ipairs({...}) do buttons[indices[key] + 1] = true end
@@ -1390,6 +1447,7 @@ Settings = nil
 reload(savedPreferences, OFF)
 assert(not mic:IsVisible(), "the saved microphone preference was lost")
 controller:event("PLAYER_ENTERING_WORLD")
+assert(not RespecVoice_GetTalkShortcut(), "reloading with Voice off must clear the reported shortcut")
 gameplay()
 pad(LB, X)
 advance(1)

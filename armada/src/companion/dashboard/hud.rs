@@ -861,7 +861,9 @@ impl BandArt<'_> {
             );
             metal(frame, at(center, size * 0.79), !left, false, false, theme);
         }
-        if let Some(art) = dashboard.slot_art(slot) {
+        if slot.mic {
+            microphone(frame, center, size);
+        } else if let Some(art) = dashboard.slot_art(slot) {
             if simple {
                 frame.draw_image(square, &skin::icon::framed(art));
             } else {
@@ -956,6 +958,35 @@ impl canvas::Program<Message> for Feedback<'_> {
         }
         vec![frame.into_geometry()]
     }
+}
+
+fn microphone(frame: &mut canvas::Frame, center: Point, size: f32) {
+    let ink = Color::from_rgb8(250, 240, 212);
+    frame.fill(
+        &canvas::Path::circle(center, size * 0.33),
+        Color::from_rgb8(15, 43, 57),
+    );
+    let capsule = Rectangle::new(
+        center - Vector::new(0.082, 0.225) * size,
+        Size::new(0.164 * size, 0.31 * size),
+    );
+    frame.fill(
+        &canvas::Path::rounded_rectangle(capsule.position(), capsule.size(), (size * 0.082).into()),
+        ink,
+    );
+    let stand = canvas::Path::new(|path| {
+        path.arc(canvas::path::Arc {
+            center: center - Vector::new(0., size * 0.045),
+            radius: size * 0.143,
+            start_angle: 0.0.into(),
+            end_angle: std::f32::consts::PI.into(),
+        });
+        path.move_to(center + Vector::new(0., size * 0.10));
+        path.line_to(center + Vector::new(0., size * 0.21));
+        path.move_to(center + Vector::new(-0.095, 0.21) * size);
+        path.line_to(center + Vector::new(0.095, 0.21) * size);
+    });
+    outline(frame, &stand, ink, size * 0.033);
 }
 
 fn slot_feedback(
@@ -1458,7 +1489,8 @@ mod tests {
                     "ho": [{"p": 8, "k": "fixed", "i": "atlas:gamepad-targeting-last-hostile"}],
                     "sc": [{"p": 7, "k": "fixed", "i": "atlas:gamepad-radial-icon-bags"}]
                 }},
-                "hudS": {"bu": 1, "c": true, "aa": true, "F": {"fr7": {"e": 0, "i": 42}}}
+                "hudS": {"bu": 1, "c": true, "aa": true, "F": {"fr7": {"e": 0, "i": 42}},
+                         "voice": {"face": "PAD2", "shoulder": "PADLSHOULDER"}}
             },
             "padmap": {"sets": [{"set": 1, "slots": [
                 {"pos": 1, "kind": "combat", "c": {"id": 1, "n": "Wrong Spell"}, "hc": {"id": 2}}
@@ -1469,6 +1501,7 @@ mod tests {
         dashboard.update(&fields, &docs, now);
         assert_eq!(dashboard.actions[6].label, "Bags");
         assert_eq!(dashboard.shoulders, [true; 2]);
+        assert!(!dashboard.actions.iter().any(|slot| slot.mic));
 
         let update_pad = |dashboard: &mut Dashboard, fields: &Value, triggers, shoulders| {
             dashboard.set_pad_modifiers(
@@ -1483,6 +1516,8 @@ mod tests {
         update_pad(&mut dashboard, &fields, TriggerLayer::Base, [true, false]);
         assert_eq!(dashboard.actions[0].label, "Target Left");
         assert_eq!(dashboard.actions[6].label, "");
+        assert!(dashboard.actions[6].mic);
+        assert_eq!(dashboard.actions[6].touch_cast, None);
         assert!(dashboard.actions[0].touch_cast.is_none());
         assert!(dashboard.actions[0].alternate.is_none());
         assert!(!dashboard.actions[0].look.attacking);
@@ -1495,17 +1530,25 @@ mod tests {
         dashboard.update(&fields, &docs, now);
         assert_eq!(dashboard.actions[6].label, "Assist");
         assert_eq!(dashboard.actions[6].icon, Some(42));
+        assert!(!dashboard.actions[6].mic);
 
         fields["actionbar"]["hud"]["L"]["fr"][1] = json!({"p": 3, "k": "fixed", "targetPos": 7});
+        fields["actionbar"]["hudS"]["F"]
+            .as_object_mut()
+            .unwrap()
+            .remove("fr7");
         fields["actionbar"]["hudS"]["F"]["fr3"] = json!({"e": 1, "i": 43});
         dashboard.update(&fields, &docs, now);
         assert_eq!(dashboard.actions[2].label, "Assist");
         assert_eq!(dashboard.actions[2].icon, Some(43));
+        assert!(!dashboard.actions[2].mic);
         assert!(dashboard.actions[6].label.is_empty());
+        assert!(dashboard.actions[6].mic);
 
         update_pad(&mut dashboard, &fields, TriggerLayer::Left, [true, true]);
         assert_eq!(dashboard.actions[4].label, "Shield");
         assert_eq!(dashboard.shoulders, [true; 2]);
+        assert!(!dashboard.actions.iter().any(|slot| slot.mic));
         assert_eq!(
             shoulder_badges(dashboard.active_layer, false),
             [Friendly, Hostile]
@@ -1522,10 +1565,21 @@ mod tests {
         fields["actionbar"]["hud"]["cv"]["swapT"] = json!(true);
         dashboard.update(&fields, &docs, now);
         assert_eq!(dashboard.actions[7].label, "Last");
+        assert!(dashboard.actions[6].mic);
         assert_eq!(
             shoulder_badges(dashboard.active_layer, true),
             [Hostile, Shortcuts]
         );
+
+        fields["actionbar"]["hudS"]["voice"]["face"] = json!("PAD4");
+        dashboard.update(&fields, &docs, now);
+        assert!(dashboard.actions[5].mic && !dashboard.actions[6].mic);
+        fields["actionbar"]["hudS"]
+            .as_object_mut()
+            .unwrap()
+            .remove("voice");
+        dashboard.update(&fields, &docs, now);
+        assert!(!dashboard.actions.iter().any(|slot| slot.mic));
 
         update_pad(&mut dashboard, &fields, TriggerLayer::Base, [false; 2]);
         dashboard.update(&fields, &docs, now);

@@ -349,3 +349,55 @@ local swappedActions = wc.collectActionBar().hud.L.fr
 assert(swappedActions[3].targetPos == 7 and swappedActions[3].i == nil)
 assert(swappedActions[7].targetPos == 3 and swappedActions[7].i == "atlas:test-party")
 print("Wings report and draw shoulder layers, blocked spells, inventory counts, and attack feedback.")
+
+local binding = {face = "PAD3", shoulder = "PADLSHOULDER"}
+local mic = "atlas:voicechat-icon-mic"
+RespecVoice_GetTalkShortcut = function() return binding end
+wc.voiceBindingChanged()
+advance(0.5)
+expect('"voice":{"face":"PAD3","shoulder":"PADLSHOULDER"}', "the HUD must publish the current shortcut")
+local before = sends
+wc.snapshot("heartbeat")
+advance(0.5)
+assert(sends > before, "the heartbeat must republish the current shortcut")
+expect('"voice":{"face":"PAD3","shoulder":"PADLSHOULDER"}', "the heartbeat must include the shortcut")
+
+buttons = {true}
+nb.tick(nb.POLL_S)
+assert(nb.shown[5].icon == mic and nb.shown[7].icon == "atlas:test-party")
+assert(nb.f.btn[5].icon:IsShown(), "the microphone must show its atlas on the free face")
+binding = {face = "PAD4", shoulder = "PADLSHOULDER"}
+nb.tick(nb.STATE_S)
+assert(nb.shown[6].icon == mic and nb.shown[5].kind == "empty")
+binding.face = "PAD2"
+nb.tick(nb.STATE_S)
+assert(nb.shown[7].icon == "atlas:test-party", "the microphone must preserve an occupied face")
+assert(nb.shown[3].icon == "atlas:test-assist", "the remapped action must stay on its physical cell")
+
+swapped = true
+nb.tick(nb.POLL_S)
+assert(nb.layer == "ho" and nb.shown[7].icon == mic)
+buttons = {true, true}
+nb.tick(nb.POLL_S)
+assert(nb.layer == "sc" and nb.shown[7].icon ~= mic)
+buttons = {true, false, true}
+nb.tick(nb.POLL_S)
+assert(nb.layer == "lt" and nb.shown[7].icon ~= mic)
+buttons = {false, true}
+nb.tick(nb.POLL_S)
+assert(nb.layer == "fr" and nb.shown[7].icon == "atlas:test-party")
+
+buttons, nb.top.shown, nb.on = {true}, false, true
+nb.tick(nb.POLL_S)
+assert(nb.layer == "ho" and nb.shown[7].icon == mic, "the Nintendo replacement must show the targeting microphone")
+binding = {face = "PAD3"}
+wc.voiceBindingChanged()
+advance(0.5)
+expect('"voice":{"face":"PAD3"}', "the bare west binding must omit shoulder")
+nb.tick(nb.STATE_S)
+assert(nb.layer == "n" and nb.shown[7].icon ~= mic)
+binding = nil
+wc.voiceBindingChanged()
+advance(0.5)
+assert(not packet:find('"voice"', 1, true), "clearing the shortcut must replace the HUD state without voice")
+print("The HUD publishes, refreshes, and clears the voice shortcut and draws its microphone only on a free targeting face.")

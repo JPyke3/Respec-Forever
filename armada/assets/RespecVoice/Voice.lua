@@ -52,6 +52,32 @@ caption:SetPoint("CENTER")
 
 local session, noticeUntil, armed
 local preferences, inWorld
+
+local emulatedModifiers = { CTRL = "GamePadEmulateCtrl", SHIFT = "GamePadEmulateShift", ALT = "GamePadEmulateAlt" }
+
+function RespecVoice_GetTalkShortcut()
+    if not preferences or not inWorld then return end
+    local primary, secondary = GetBindingKey("RESPECVOICE_HOLD")
+    local binding = primary or secondary
+    if binding then
+        if binding == "PAD3" then return { face = binding } end
+        local modifier, face = binding:match("^([A-Z]+)%-(PAD[234])$")
+        local cvar = emulatedModifiers[modifier]
+        if not cvar then return end
+        local shoulder = GetCVar(cvar)
+        if shoulder == "PADLSHOULDER" or shoulder == "PADRSHOULDER" then
+            return { face = face, shoulder = shoulder }
+        end
+        return
+    end
+    local preset = shortcutsById[preferences.shortcut]
+    if preset.face then return { face = preset.face, shoulder = preset.shoulder } end
+end
+
+local function publishShortcutChange()
+    local changed = WowCompanion and WowCompanion.voiceBindingChanged
+    if type(changed) == "function" then pcall(changed) end
+end
 local lastId = 0
 local watched = setmetatable({}, { __mode = "k" })
 
@@ -561,6 +587,7 @@ local function loadPreferences()
                     if checked and previous ~= id then
                         preferences.shortcut = id
                         resetShortcut()
+                        publishShortcutChange()
                         settings.NotifyUpdate(variable(previous))
                     elseif not checked and previous == id then
                         C_Timer.After(0, function() settings.NotifyUpdate(variable(id)) end)
@@ -581,6 +608,7 @@ controller:RegisterEvent("GLOBAL_MOUSE_UP")
 controller:RegisterEvent("PLAYER_ENTERING_WORLD")
 controller:RegisterEvent("PLAYER_LEAVING_WORLD")
 controller:RegisterEvent("PLAYER_LOGOUT")
+controller:RegisterEvent("CVAR_UPDATE")
 local inputEvents = {
     UPDATE_BINDINGS = true,
     GAME_PAD_CONNECTED = true,
@@ -595,6 +623,7 @@ controller:SetScript("OnEvent", function(self, event, arg)
         if arg == addonName then
             self:UnregisterEvent(event)
             loadPreferences()
+            publishShortcutChange()
             self:SetScript("OnUpdate", tick)
         end
     elseif event == "GLOBAL_MOUSE_UP" then
@@ -602,9 +631,13 @@ controller:SetScript("OnEvent", function(self, event, arg)
     elseif inputEvents[event] then
         resetShortcut()
         if session and session.control == "binding" and session.phase ~= "processing" then cancel() end
+        publishShortcutChange()
+    elseif event == "CVAR_UPDATE" then
+        if type(arg) == "string" and arg:lower():match("^gamepademulate") then publishShortcutChange() end
     else
         inWorld = event == "PLAYER_ENTERING_WORLD"
         stop()
+        publishShortcutChange()
     end
 end)
 show()

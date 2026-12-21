@@ -2770,6 +2770,8 @@ local function buildState()
     WC.slotSid = sids
     local edgeIn = WC.regenEdge == "in" and ((SN(GetTime) or 0) - (WC.regenEdgeAt or 0)) < 1
     local st = { c = combat or edgeIn, aa = autoAttack == true, ar = autoRepeat == true, L = L }
+    local voice = S(_G.RespecVoice_GetTalkShortcut)
+    if type(voice) == "table" then st.voice = voice end
     local player = hudVitals("player")
     st.player = next(player) and player or { available = false }
     refreshPlayerVitals = not player.hpSrc or player.hpSrc == "model"
@@ -2925,6 +2927,8 @@ local function requestState()
         emitState(false)
     end)
 end
+
+WC.voiceBindingChanged = requestState
 
 function WC.hudModelChanged()
     if refreshPlayerVitals then requestState() end
@@ -4092,8 +4096,19 @@ function NB.heldButtons(bt)
     return held
 end
 
-function NB.displayLayer(input)
-    if NB.top.shown or NB.top.edit then return input.layer end
+function NB.voicePosition(input)
+    if input.layer ~= "fr" and input.layer ~= "ho" then return end
+    local voice = S(_G.RespecVoice_GetTalkShortcut)
+    if type(voice) ~= "table" then return end
+    local shoulder = input.lb and "PADLSHOULDER" or "PADRSHOULDER"
+    if voice.shoulder ~= shoulder then return end
+    for p = 5, 7 do
+        if voice.face == NB.KEY_OF[p] then return p end
+    end
+end
+
+function NB.displayLayer(input, micPos)
+    if NB.top.shown or NB.top.edit or (NB.on and micPos) then return input.layer end
     return NB.LAYER_OF[input.set]
 end
 
@@ -4930,10 +4945,12 @@ function NB.refresh(input)
     NB.vis = vis
     local fightSw, form = NB.fightCtx(fight)
     input = input or NB.hudInput(barsUsable())
-    local bu, set, layer = input.bu, input.set, NB.displayLayer(input)
+    local micPos = NB.voicePosition(input)
+    local bu, set, layer = input.bu, input.set, NB.displayLayer(input, micPos)
     local static = STATIC[layer]
     if NB.layer and NB.layer ~= layer then NB.focusAt = SN(GetTime) end
     NB.set, NB.layer = set, layer
+    NB.inputLayer, NB.micPos = input.layer, micPos
     local pu = pageUnit()
     local layers = resolveAll(pu)
     local lay = layers[layer]
@@ -4964,6 +4981,9 @@ function NB.refresh(input)
         if static then
             local d = lay.d[p]
             e = (not d.live or MS(d.btn, "IsEnabled") == true) and slotEntry(d, hasTarget) or { kind = "empty" }
+            if p == micPos and e.kind == "empty" and (d.btn == nil or MS(d.btn, "IsEnabled") == false) then
+                e = { kind = "icon", icon = "atlas:voicechat-icon-mic" }
+            end
         elseif pic and pic.kind == "fixed" then
             -- the game's own button there on EVERY layer (B's Back; Y's Inspect before a cfg), as the router's party pad keeps it whatever
             -- trigger is held: the plain TOP bar's own fixed button (the review, 11-22: never the base layer's slot - a form's stance bar
@@ -5061,7 +5081,8 @@ function NB.tick(el)
     local held = NB.heldButtons(input.bt)
     if held ~= (NB.heldWas or 0) then NB.heldWas = held; pcall(NB.pressLook, held) end
     if NB.top.shown or NB.top.edit then pcall(NB.topPlates, input) end
-    if NB.set ~= input.set or NB.layer ~= NB.displayLayer(input) or NB.accS >= NB.STATE_S then
+    if NB.set ~= input.set or NB.inputLayer ~= input.layer or NB.layer ~= NB.displayLayer(input, NB.micPos)
+        or NB.accS >= NB.STATE_S then
         NB.accS = 0
         local ok, err = pcall(NB.refresh, input)
         if not ok then noteError(err) end
