@@ -366,6 +366,30 @@ struct EvdevPad {
     device: Device,
     controls: PadControls,
     modifiers: Option<PadModifierControls>,
+    steam: bool,
+}
+
+struct LauncherEvdev<'a> {
+    queue: &'a Mutex<PadQueue>,
+}
+
+impl<'a> LauncherEvdev<'a> {
+    fn new(
+        queue: &'a Mutex<PadQueue>,
+        _steam_launch: bool,
+        _pads: impl Iterator<Item = bool>,
+    ) -> Self {
+        Self { queue }
+    }
+
+    fn observe(&self, controls: &mut PadControls, _steam_pad: bool, event: InputEvent) {
+        if let Some(button) = controls.event(event) {
+            self.queue
+                .lock()
+                .unwrap()
+                .evdev_press(button, event.timestamp());
+        }
+    }
 }
 
 const GAMEPAD_KEYS: [KeyCode; 2] = [KeyCode::BTN_SOUTH, KeyCode::BTN_EAST];
@@ -428,21 +452,21 @@ impl EvdevPad {
             controls.event(evdev::AbsoluteAxisEvent::new(axis, range.value()).into());
         }
         let modifiers = PadModifierControls::new(keys, &down, &controls.axes);
+        let steam = route::is_steam_pad(device.name(), &device.input_id());
         Some(Self {
             device,
             controls,
             modifiers,
+            steam,
         })
     }
 
-    fn poll(&mut self, queue: Option<&Mutex<PadQueue>>) -> bool {
+    fn poll(&mut self, launcher: Option<&LauncherEvdev<'_>>) -> bool {
         match self.device.fetch_events() {
             Ok(events) => {
                 for event in events {
-                    if let Some(queue) = queue
-                        && let Some(button) = self.controls.event(event)
-                    {
-                        queue.lock().unwrap().evdev_press(button, event.timestamp());
+                    if let Some(launcher) = launcher {
+                        launcher.observe(&mut self.controls, self.steam, event);
                     }
                     if let Some(modifiers) = &mut self.modifiers {
                         modifiers.observe(event);
@@ -473,7 +497,7 @@ impl EvdevPads {
         }
     }
 
-    fn poll(&mut self, queue: Option<&Mutex<PadQueue>>) {
+    fn poll(&mut self, launcher: Option<(&Mutex<PadQueue>, bool)>) {
         let now = Instant::now();
         if now >= self.scan_at {
             self.scan_at = now + Duration::from_millis(750);
@@ -489,7 +513,14 @@ impl EvdevPads {
                 }
             }
         }
-        self.devices.retain(|_, pad| pad.poll(queue));
+        let launcher = launcher.map(|(queue, steam_launch)| {
+            LauncherEvdev::new(
+                queue,
+                steam_launch,
+                self.devices.values().map(|pad| pad.steam),
+            )
+        });
+        self.devices.retain(|_, pad| pad.poll(launcher.as_ref()));
     }
 
     fn modifiers(&self, steam: bool) -> Option<PadModifiers> {
@@ -520,8 +551,9 @@ impl EvdevPads {
 
 async fn receive_evdev(queue: Arc<Mutex<PadQueue>>) {
     let mut pads = EvdevPads::new();
+    let steam = crate::launch::launched_by_steam();
     loop {
-        pads.poll(Some(&queue));
+        pads.poll(Some((&queue, steam)));
         glib::timeout_future(EVDEV_POLL).await;
     }
 }
@@ -1054,6 +1086,77 @@ mod tests {
                 .map(|(button, _, _)| button)
                 .collect::<Vec<_>>(),
             [PadButton::Accept]
+        );
+    }
+
+    #[test]
+    fn steam_launcher_uses_mapped_presses_and_falls_back_to_physical_input() {
+        use PadButton::{Accept, Back};
+        use evdev::{BusType, EventType, InputId};
+
+        let south = KeyCode::BTN_SOUTH;
+        let east = KeyCode::BTN_EAST;
+        let (shutdown, _closed) = oneshot::channel();
+        let input = PadInput {
+            queue: Arc::new(Mutex::new(PadQueue {
+                active: true,
+                focused_since: Some(SystemTime::UNIX_EPOCH),
+                ..PadQueue::default()
+            })),
+            _shutdown: shutdown,
+        };
+        let physical_id = InputId::new(BusType::BUS_USB, 0x045e, 0x028e, 1);
+        let steam_id = InputId::new(BusType::BUS_USB, 0x28de, 0x11ff, 1);
+        let thor = route::is_steam_pad(Some("InputPlumber Xbox 360 Controller"), &physical_id);
+        let steam = route::is_steam_pad(Some("Microsoft X-Box 360 pad 0"), &steam_id);
+        let mirror = route::is_steam_pad(Some(route::MIRROR_NAME), &steam_id);
+        let mut thor_controls = PadControls::default();
+        let mut steam_controls = PadControls::default();
+        let mut mirror_controls = PadControls::default();
+        let open_pads = [thor, steam, mirror];
+        let launcher = LauncherEvdev::new(&input.queue, true, open_pads.into_iter());
+        let event = |launcher: &LauncherEvdev<'_>,
+                     controls: &mut PadControls,
+                     steam,
+                     key: KeyCode,
+                     value| {
+            launcher.observe(
+                controls,
+                steam,
+                InputEvent::new(EventType::KEY.0, key.0, value),
+            );
+        };
+        let take_all = || std::iter::from_fn(|| input.take()).collect::<Vec<_>>();
+
+        event(&launcher, &mut thor_controls, thor, south, 1);
+        event(&launcher, &mut steam_controls, steam, south, 1);
+        assert_eq!(take_all(), [Accept], "one click reported by two pads");
+
+        event(&launcher, &mut thor_controls, thor, south, 0);
+        event(&launcher, &mut steam_controls, steam, south, 0);
+        event(&launcher, &mut steam_controls, steam, east, 1);
+        event(&launcher, &mut thor_controls, thor, south, 1);
+        event(&launcher, &mut mirror_controls, mirror, south, 1);
+        assert_eq!(take_all(), [Back], "Steam remaps South to East");
+
+        event(&launcher, &mut steam_controls, steam, east, 0);
+        event(&launcher, &mut steam_controls, steam, east, 1);
+        assert_eq!(take_all(), [Back], "a deliberate second click");
+
+        let fallback = LauncherEvdev::new(&input.queue, true, [thor, mirror].into_iter());
+        event(&fallback, &mut thor_controls, thor, south, 1);
+        assert_eq!(input.take(), None, "the suppressed press is still held");
+        event(&launcher, &mut thor_controls, thor, south, 0);
+        event(&fallback, &mut thor_controls, thor, south, 1);
+        assert_eq!(take_all(), [Accept], "the physical pad works after unplug");
+
+        let desktop = LauncherEvdev::new(&input.queue, false, open_pads.into_iter());
+        event(&desktop, &mut thor_controls, thor, south, 0);
+        event(&desktop, &mut thor_controls, thor, south, 1);
+        assert_eq!(
+            take_all(),
+            [Accept],
+            "a non-Steam launch accepts the physical pad"
         );
     }
 
