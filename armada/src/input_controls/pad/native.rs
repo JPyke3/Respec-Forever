@@ -213,6 +213,7 @@ impl NativePad {
             Navigate(_) => None,
             TriggerLeft | TriggerRight if wheel => None,
             CancelAim if !wheel => None,
+            FaceLeft if self.phase == Some(PadPhase::Room) => Some(PadEvent::FaceLeftEdge(true)),
             _ => self.phase.map(|_| PadEvent::Press(press)),
         }
     }
@@ -225,6 +226,9 @@ impl NativePad {
                 Some(PadEvent::OpenerUp)
             }
             PadPress::Navigate(Accept | Back) => self.phase.map(|_| PadEvent::Press(press)),
+            PadPress::FaceLeft if self.phase == Some(PadPhase::Room) => {
+                Some(PadEvent::FaceLeftEdge(false))
+            }
             PadPress::Navigate(button)
                 if self.dpad.as_ref().is_some_and(|hold| hold.button == button) =>
             {
@@ -510,6 +514,23 @@ mod tests {
         assert_eq!(pad.pad.modifiers().shoulders, [true, false]);
         assert_eq!(pad.key(Key::BTN_TL, 0), None);
         assert_eq!(pad.pad.modifiers(), PadModifiers::default());
+    }
+
+    #[test]
+    fn routed_room_face_left_reports_one_down_and_one_up() {
+        let mut pad = Controller::entered(Room);
+        assert_eq!(pad.key(Key::BTN_NORTH, 0), None);
+        assert_eq!(
+            pad.key(Key::BTN_NORTH, 1),
+            Some(PadEvent::FaceLeftEdge(true))
+        );
+        assert_eq!(pad.key(Key::BTN_NORTH, 1), None);
+        assert_eq!(pad.key(Key::BTN_NORTH, 2), None);
+        assert_eq!(
+            pad.key(Key::BTN_NORTH, 0),
+            Some(PadEvent::FaceLeftEdge(false))
+        );
+        assert_eq!(pad.key(Key::BTN_NORTH, 0), None);
     }
 
     #[test]

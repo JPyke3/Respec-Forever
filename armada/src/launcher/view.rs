@@ -280,7 +280,9 @@ fn addon_page<'a>(
     let muted =
         |value: String| styled_body_text(value, layout).color(crossbar::IVORY.scale_alpha(0.84));
     let title = match &manager.phase {
-        Phase::Browse | Phase::Detail(_) => unreachable!("rendered by the category bar"),
+        Phase::Browse | Phase::Detail(_) | Phase::SpeechTyping => {
+            unreachable!("rendered by the category bar")
+        }
         Phase::Picking => {
             body = body.push(body_text("Choose one or more add-on ZIPs.", layout));
             "Import add-ons"

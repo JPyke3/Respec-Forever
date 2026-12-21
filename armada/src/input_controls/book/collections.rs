@@ -239,7 +239,14 @@ impl Visit {
                 self.presses.clear();
                 return self.confirmed && lost == "B";
             }
-            self.press(press.count, press.key.as_deref());
+            self.press(
+                press.count,
+                press
+                    .key
+                    .as_deref()
+                    .and_then(PadPress::parse)
+                    .map(PadEvent::Press),
+            );
         }
         false
     }

@@ -436,6 +436,10 @@ impl Companion {
                                 self.controls.as_ref(),
                                 self.settings.prefs.typing,
                                 rooms::chat::Layout::Pod,
+                                self.controller
+                                    .display()
+                                    .command_badge(controller::Face::X)
+                                    .symbol,
                             )
                             .map(Message::Room),
                     )
@@ -553,7 +557,15 @@ impl Companion {
                     chat.keyboard_button(rooms::chat::Layout::Pod)
                         .map(Message::Room),
                 )
-                .push_maybe(chat.voice_controls().map(|voice| voice.map(Message::Room)));
+                .push_maybe(
+                    chat.voice_controls(
+                        self.controller
+                            .display()
+                            .command_badge(controller::Face::X)
+                            .symbol,
+                    )
+                    .map(|voice| voice.map(Message::Room)),
+                );
         } else if room == MAP {
             let sheet = self.single.sheet != Sheet::Closed;
             let y = self.controller.display().command_badge(controller::Face::Y);

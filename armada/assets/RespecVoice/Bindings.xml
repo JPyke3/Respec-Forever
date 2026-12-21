@@ -1,0 +1,5 @@
+<Bindings>
+    <Binding name="RESPECVOICE_HOLD" header="RESPECVOICE" category="ADDONS" runOnUp="true">
+        RespecVoice_Hold(keystate)
+    </Binding>
+</Bindings>

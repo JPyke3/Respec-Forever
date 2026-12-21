@@ -33,6 +33,7 @@ impl Item {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Command {
     Open(Item),
+    OpenVoice,
     PickZip,
     Install,
     SkipLaunchInstall,
@@ -76,6 +77,7 @@ pub(super) enum Event {
 pub(super) enum Phase {
     Browse,
     Detail(Item),
+    SpeechTyping,
     Picking,
     Inspecting,
     Review(Arc<Review>),
@@ -259,6 +261,7 @@ impl Manager {
                             (0..PACKAGES.len())
                                 .map(|index| self.item_control(Item::Catalog(index))),
                         );
+                        controls.push(control(Command::OpenVoice, "Respec Voice"));
                     }
                     controls.push(control(Command::PickZip, "Import ZIPs…"));
                     controls.extend(
@@ -362,7 +365,7 @@ impl Manager {
     pub(super) fn back_shortcut(&self) -> Option<(Input, &'static str)> {
         let (command, label) = match &self.phase {
             Phase::Browse => (Command::Exit, "Back"),
-            Phase::Detail(_) => (Command::Back, "Back"),
+            Phase::Detail(_) | Phase::SpeechTyping => (Command::Back, "Back"),
             Phase::Review(_) => (Command::CancelImport, "Cancel"),
             Phase::ConfirmRemoval(_) => (Command::KeepAddon, "Keep it"),
             Phase::Working {
@@ -505,6 +508,10 @@ impl Manager {
             return Task::none();
         }
         match (&self.phase, command) {
+            (Phase::Browse, Command::OpenVoice) => {
+                self.change_phase(Phase::SpeechTyping, None);
+                Task::none()
+            }
             (_, Command::Open(item)) => {
                 self.feedback = None;
                 self.change_phase(Phase::Detail(item), None);
@@ -621,6 +628,10 @@ impl Manager {
             }
             (Phase::Detail(item), Command::Back) => {
                 self.change_phase(Phase::Browse, Some(Command::Open(*item)));
+                Task::none()
+            }
+            (Phase::SpeechTyping, Command::Back) => {
+                self.change_phase(Phase::Browse, Some(Command::OpenVoice));
                 Task::none()
             }
             (Phase::Review(_), Command::CancelImport) => {

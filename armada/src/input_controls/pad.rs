@@ -69,6 +69,7 @@ pub(crate) enum PadEvent {
     Released,
     OpenerUp,
     Press(PadPress),
+    FaceLeftEdge(bool),
     Repeat(PadButton),
     Shortcut(WheelShortcut),
     Aim(Sector),

@@ -1457,3 +1457,49 @@ fn play_applies_spoken_options_before_loading_interact() {
             .contains("close = false, accept = true")
     );
 }
+
+#[test]
+fn voice_installs_and_parks_independently_of_the_companion() {
+    let fixture = Fixture::new();
+    let game = fixture.game();
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+    let prepare = |enhancements: bool, voice| {
+        addons::prepare_addons(
+            &assets,
+            &game,
+            "us",
+            true,
+            LaunchPreferences::default(),
+            enhancements.then(Default::default),
+            voice,
+        )
+    };
+    let addons = game.flavor().join("Interface/AddOns");
+    let voice = addons.join("RespecVoice");
+    let quests = addons.join("WowCompanionQuests/Quests.lua");
+    for (full, enabled) in [
+        (false, true),
+        (true, true),
+        (true, false),
+        (false, true),
+        (false, false),
+    ] {
+        prepare(full, enabled).unwrap();
+        assert_eq!(quests.is_file(), full);
+        for file in ["Voice.lua", "Bindings.xml", "RespecVoice.toc"] {
+            assert_eq!(voice.join(file).is_file(), enabled);
+        }
+        if enabled {
+            assert!(
+                fs::read_to_string(game.flavor().join("WTF/Config.wtf"))
+                    .unwrap()
+                    .contains("developerLog \"1\"")
+            );
+        }
+    }
+    fs::create_dir_all(&voice).unwrap();
+    fs::write(voice.join("Voice.lua"), b"private").unwrap();
+    prepare(false, false).unwrap();
+    assert!(prepare(false, true).is_err());
+    assert_eq!(fs::read(voice.join("Voice.lua")).unwrap(), b"private");
+}

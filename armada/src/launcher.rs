@@ -32,6 +32,7 @@ use crate::loading::LoadingScene;
 use crate::localization::{tr, tr_format};
 use crate::platform::{self, PadButton, PadInput};
 use crate::skin;
+use crate::speech;
 
 use lower::LowerWindow;
 use session::{
@@ -136,6 +137,9 @@ enum Action {
     Addon(addons::Input),
     Graphics,
     Experimental,
+    SpeechTyping,
+    DownloadSpeechModel,
+    SetSpeechTyping(bool),
     Pick(Setting),
     Region(Region),
     AddonAutoUpdate(bool),
@@ -237,6 +241,17 @@ enum Page {
 }
 
 impl Page {
+    fn speech_typing(&self) -> bool {
+        matches!(
+            self,
+            Self::Settings(SettingsPage::SpeechTyping)
+                | Self::Addons(addons::Manager {
+                    phase: addons::Phase::SpeechTyping,
+                    ..
+                })
+        )
+    }
+
     fn category(&self, overlay: Option<&Overlay>) -> Option<Category> {
         match (self, overlay) {
             (Self::Ready, None) => Some(Category::Game),
@@ -256,6 +271,7 @@ enum SettingsPage {
     Root(Option<PathBuf>),
     Graphics,
     Experimental,
+    SpeechTyping,
     Picker(Setting),
     Proton(ProtonPicker),
 }
@@ -290,6 +306,12 @@ enum AppUpdate {
     Checking(mpsc::Receiver<io::Result<Option<appimage::Update>>>),
     Available(appimage::Update),
     Installing(mpsc::Receiver<io::Result<Child>>),
+    Failed(String),
+}
+
+enum SpeechDownload {
+    Idle,
+    Downloading(mpsc::Receiver<Result<(), String>>),
     Failed(String),
 }
 
@@ -377,6 +399,7 @@ struct Launcher {
     enhancements: bool,
     addon_auto_update: Result<bool, String>,
     settings_error: Option<String>,
+    speech_download: SpeechDownload,
     polestar: bool,
     smart_graphics: bool,
     launch_preferences: Option<LaunchPreferences>,
@@ -497,6 +520,7 @@ impl Launcher {
             enhancements,
             addon_auto_update: Ok(true),
             settings_error: None,
+            speech_download: SpeechDownload::Idle,
             polestar: stored.as_ref().is_some_and(|settings| settings.polestar),
             smart_graphics: stored
                 .as_ref()
@@ -755,7 +779,9 @@ impl Launcher {
                         launch::OptionalAddon::SmartGraphics => self.smart_graphics = enabled,
                     }
                 }
-                if !matches!(self.focus, Some(Action::Addon(input)) if manager.current(input)) {
+                if !matches!(manager.phase, addons::Phase::SpeechTyping)
+                    && !matches!(self.focus, Some(Action::Addon(input)) if manager.current(input))
+                {
                     self.focus = manager.preferred().map(Action::Addon);
                     return Task::batch([task, view::reveal_focus()]);
                 }
@@ -842,6 +868,7 @@ impl Launcher {
                 let mut tasks = vec![
                     self.poll_proton(),
                     self.poll_app_update(),
+                    self.poll_speech_download(),
                     self.poll_worker(),
                     self.poll_art(),
                 ];
@@ -943,6 +970,9 @@ impl Launcher {
                     Action::Region(Region::ALL[0])
                 }),
                 Page::Ready => Some(Action::Play),
+                Page::Addons(_) if self.page.speech_typing() => {
+                    view::settings::preferred(self, &SettingsPage::SpeechTyping)
+                }
                 Page::Addons(_) => None,
                 Page::Settings(ref page) => view::settings::preferred(self, page),
                 Page::Failed(_) | Page::RuntimeFailed(_) | Page::UpdateCheckFailed => {
@@ -1016,7 +1046,7 @@ impl Launcher {
             if let Some(current) = self.category() {
                 return self.select_category(current.adjacent(button == PadButton::Right));
             }
-            if matches!(self.page, Page::Settings(_)) {
+            if matches!(self.page, Page::Settings(_)) || self.page.speech_typing() {
                 return Task::none();
             }
         }
@@ -1157,6 +1187,41 @@ impl Launcher {
             }
             Action::Experimental => {
                 self.show(Page::Settings(SettingsPage::Experimental));
+                Task::none()
+            }
+            Action::SpeechTyping => {
+                self.show(Page::Settings(SettingsPage::SpeechTyping));
+                Task::none()
+            }
+            Action::DownloadSpeechModel => {
+                self.settings_error = None;
+                let (sender, result) = mpsc::channel();
+                self.speech_download = match thread::Builder::new()
+                    .name("respec-speech-download".into())
+                    .spawn(move || {
+                        let _ = sender.send(speech::download());
+                    }) {
+                    Ok(_) => SpeechDownload::Downloading(result),
+                    Err(error) => SpeechDownload::Failed(error.to_string()),
+                };
+                self.focus = None;
+                Task::none()
+            }
+            Action::SetSpeechTyping(enabled) => {
+                match speech::set_enabled(enabled) {
+                    Ok(()) => {
+                        if let Some((shortcut, _)) = self.back_shortcut() {
+                            return self.activate_shortcut(shortcut);
+                        }
+                    }
+                    Err(error) => {
+                        self.focus = Some(action);
+                        self.settings_error = Some(tr_format(
+                            "Could not change speech typing. {error}",
+                            &[("error", &error)],
+                        ));
+                    }
+                }
                 Task::none()
             }
             Action::Pick(setting) => {
@@ -1402,6 +1467,7 @@ impl Launcher {
             return Task::none();
         };
         let task = manager.activate(input.command, game);
+        self.settings_error = None;
         self.focus = manager.preferred().map(Action::Addon);
         Task::batch([task, view::reveal_focus()])
     }
@@ -1427,6 +1493,9 @@ impl Launcher {
             Page::Settings(SettingsPage::Graphics) => (self.settings_root(), Action::Graphics),
             Page::Settings(SettingsPage::Experimental) => {
                 (self.settings_root(), Action::Experimental)
+            }
+            Page::Settings(SettingsPage::SpeechTyping) => {
+                (self.settings_root(), Action::SpeechTyping)
             }
             Page::Settings(SettingsPage::Picker(Setting::Enhancements))
                 if self.displays.enhancement_slot() == EnhancementSlot::Single =>
@@ -1575,6 +1644,24 @@ impl Launcher {
             _ => return Task::none(),
         };
         self.show_app_update(request.clone(), state);
+        Task::none()
+    }
+
+    fn poll_speech_download(&mut self) -> Task<Message> {
+        let SpeechDownload::Downloading(result) = &self.speech_download else {
+            return Task::none();
+        };
+        self.speech_download = match result.try_recv() {
+            Ok(Ok(())) => SpeechDownload::Idle,
+            Ok(Err(error)) => SpeechDownload::Failed(error),
+            Err(mpsc::TryRecvError::Empty) => return Task::none(),
+            Err(mpsc::TryRecvError::Disconnected) => {
+                SpeechDownload::Failed(tr("The download stopped unexpectedly.").into())
+            }
+        };
+        if self.page.speech_typing() {
+            return view::reveal_focus();
+        }
         Task::none()
     }
 
@@ -2124,7 +2211,7 @@ mod tests {
             Action::Pick(Setting::Region)
         );
         assert_eq!(
-            navigate(&mut launcher, &[Down, Accept]),
+            navigate(&mut launcher, &[Down, Down, Accept]),
             Action::AddonAutoUpdate(false)
         );
         assert_eq!(
@@ -2403,6 +2490,79 @@ mod tests {
         let _ = launcher.navigate(Back);
         assert_eq!(launcher.focused_action(), Some(Action::Graphics));
         assert_eq!(navigate(&mut launcher, &[Back]), Action::Play);
+    }
+
+    #[test]
+    fn speech_download_failure_stays_available_after_leaving_its_settings_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut launcher = ready(dir.path());
+        let (send, receive) = mpsc::channel();
+        launcher.speech_download = SpeechDownload::Downloading(receive);
+        assert_eq!(
+            navigate(&mut launcher, &[Left, Down, Down, Down, Down]),
+            Action::SpeechTyping
+        );
+        let _ = launcher.navigate(Accept);
+        assert!(view::actions(&launcher).is_empty());
+        let _ = launcher.activate(Action::DownloadSpeechModel);
+        assert_eq!(
+            navigate(&mut launcher, &[Back, Up]),
+            Action::Pick(Setting::Region)
+        );
+        send.send(Err("test download failure".into())).unwrap();
+        let _ = launcher.update(Message::Tick);
+        assert_eq!(
+            launcher.focused_action(),
+            Some(Action::Pick(Setting::Region))
+        );
+        assert_eq!(
+            navigate(&mut launcher, &[Down, Accept]),
+            Action::DownloadSpeechModel
+        );
+        assert_eq!(view::actions(&launcher), [Action::DownloadSpeechModel]);
+        assert_eq!(navigate(&mut launcher, &[Back]), Action::SpeechTyping);
+    }
+
+    #[test]
+    fn respec_voice_in_addons_uses_the_shared_download_and_returns_to_the_catalog() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut launcher = ready(dir.path());
+        let (send, receive) = mpsc::channel();
+        launcher.speech_download = SpeechDownload::Downloading(receive);
+
+        assert!(matches!(
+            navigate(&mut launcher, &[Right]),
+            Action::Addon(input) if input.command == addons::Command::Open(addons::Item::Catalog(0))
+        ));
+        assert!(matches!(
+            navigate(&mut launcher, &[Up, Up]),
+            Action::Addon(input) if input.command == addons::Command::OpenVoice
+        ));
+        let _ = launcher.navigate(Accept);
+        assert_eq!(launcher.category(), None);
+        assert!(view::actions(&launcher).is_empty());
+
+        send.send(Err("test download failure".into())).unwrap();
+        let _ = launcher.update(Message::Tick);
+        assert_eq!(view::actions(&launcher), [Action::DownloadSpeechModel]);
+        assert_eq!(launcher.focused_action(), Some(Action::DownloadSpeechModel));
+
+        let (shortcut, label) = launcher.back_shortcut().unwrap();
+        assert_eq!(label, "Back");
+        let _ = launcher.update(Message::Shortcut(launcher.page_epoch, shortcut));
+        assert_eq!(launcher.category(), Some(Category::Addons));
+        assert!(matches!(
+            launcher.focused_action(),
+            Some(Action::Addon(input)) if input.command == addons::Command::OpenVoice
+        ));
+        assert_eq!(navigate(&mut launcher, &[Back]), Action::Play);
+
+        assert_eq!(
+            navigate(&mut launcher, &[Left, Down, Down, Down, Down, Accept]),
+            Action::DownloadSpeechModel
+        );
+        assert_eq!(navigate(&mut launcher, &[Back]), Action::SpeechTyping);
+        assert_eq!(launcher.category(), Some(Category::Settings));
     }
 
     #[test]

@@ -14,6 +14,7 @@ mod localization;
 mod platform;
 mod rooms;
 mod skin;
+mod speech;
 mod terrain;
 mod terrain_view;
 mod world;

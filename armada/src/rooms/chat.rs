@@ -16,12 +16,12 @@ use crate::platform::touch::TouchKey;
 use crate::skin::{self, MUTED, SERIF};
 use std::{collections::HashMap, time::SystemTime};
 mod tabs;
-mod talk;
+
 mod view;
 
+use crate::speech::Talk;
 use tabs::Tabs;
 pub(crate) use tabs::{Preferences, Tab};
-use talk::Talk;
 
 use super::{
     Message as RoomMessage, Pane, Surface, action, clean, color, note, pane_scroll, rows, surface,
@@ -80,6 +80,19 @@ pub(crate) enum Menu {
     Filters,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TalkInput {
+    Pointer,
+    Keyboard,
+    Controller,
+}
+
+struct Speech {
+    target: Channel,
+    input: TalkInput,
+    talk: Talk,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum Message {
     Tab(Tab),
@@ -88,8 +101,8 @@ pub(crate) enum Message {
     Cursor(usize),
     Filter(String),
     Suggestion(Pick),
-    TalkDown(Channel),
-    TalkUp,
+    TalkDown(TalkInput, Channel),
+    TalkUp(TalkInput),
     CancelSpeech,
     Target(Menu, Channel),
     Send(SystemTime, Channel, String),
@@ -122,7 +135,7 @@ pub(crate) struct State {
     tabs: Tabs,
     menu: Option<Menu>,
     cursor: usize,
-    talk: Option<(Channel, Talk)>,
+    talk: Option<Speech>,
     review: Option<Channel>,
     copy_whisper: Option<String>,
     draft: Editor,
@@ -256,7 +269,7 @@ impl State {
         if self
             .talk
             .as_ref()
-            .is_some_and(|(target, _)| !self.tabs.can.allows(target))
+            .is_some_and(|speech| !self.tabs.can.allows(&speech.target))
         {
             self.cancel_talk();
         }
@@ -294,11 +307,11 @@ impl State {
                 Err(reason) => self.status = reason,
             }
         }
-        if let Some((channel, talk)) = &mut self.talk {
-            match talk.poll() {
+        if let Some(speech) = &mut self.talk {
+            match speech.talk.poll() {
                 Ok(None) => return,
                 Ok(Some(words)) => {
-                    let channel = channel.clone();
+                    let channel = speech.target.clone();
                     self.heard(channel, words);
                 }
                 Err(why) => self.status = why,
@@ -318,9 +331,34 @@ impl State {
         self.tabs.read();
     }
 
+    pub(crate) fn talk_down(&self, input: TalkInput) -> Message {
+        Message::TalkDown(input, self.tabs.prefs.talk.clone())
+    }
+
     pub(crate) fn cancel_talk(&mut self) -> bool {
         if self.talk.take().is_some() {
             self.status = "Recording cancelled.";
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn cancel_controller_talk(&mut self) {
+        if self
+            .talk
+            .as_ref()
+            .is_some_and(|speech| speech.input == TalkInput::Controller)
+        {
+            self.cancel_talk();
+        }
+    }
+
+    pub(crate) fn cancel_speech(&mut self) -> bool {
+        if self.cancel_talk() {
+            return true;
+        }
+        if self.review.take().is_some() {
+            self.restore();
             return true;
         }
         false
@@ -347,7 +385,7 @@ impl State {
         controls: Option<&mut InputControls>,
         options: Options,
     ) -> Task<RoomMessage> {
-        if self.talk.is_some() && !matches!(message, Message::TalkUp) {
+        if self.talk.is_some() && !matches!(message, Message::TalkUp(_) | Message::CancelSpeech) {
             return Task::none();
         }
         match message {
@@ -445,7 +483,7 @@ impl State {
                 self.draft.pick(pick, true);
                 self.status = "";
             }
-            Message::TalkDown(target) => {
+            Message::TalkDown(input, target) => {
                 if self.review.is_none()
                     && self.copy_whisper.is_none()
                     && self.menu.is_none()
@@ -454,23 +492,28 @@ impl State {
                 {
                     match Talk::start() {
                         Ok(talk) => {
-                            self.talk = Some((target, talk));
+                            self.talk = Some(Speech {
+                                target,
+                                input,
+                                talk,
+                            });
                             self.status = "Release to transcribe.";
                         }
                         Err(why) => self.status = why,
                     }
                 }
             }
-            Message::TalkUp => {
-                if let Some((_, talk)) = &mut self.talk {
-                    talk.release();
+            Message::TalkUp(input) => {
+                if let Some(speech) = &mut self.talk
+                    && speech.input == input
+                    && speech.talk.recording()
+                {
+                    speech.talk.release();
                     self.status = "Transcribing locally…";
                 }
             }
             Message::CancelSpeech => {
-                if self.review.take().is_some() {
-                    self.restore();
-                }
+                self.cancel_speech();
             }
             Message::Send(capture, channel, body) => {
                 if self.menu.is_none()
@@ -575,43 +618,47 @@ impl State {
         )
     }
 
-    pub(crate) fn voice_controls(&self) -> Option<Pane<'static>> {
+    pub(crate) fn voice_controls(&self, button: &str) -> Option<Pane<'static>> {
+        let cancel = || {
+            press(
+                action(text(tr("Cancel")).size(16).center(), false),
+                RoomMessage::Chat(Message::CancelSpeech),
+            )
+        };
         (self.copy_whisper.is_none()).then(|| {
             if self.review.is_some() {
-                press(
-                    action(text(tr("Cancel")).size(16).center(), false),
-                    RoomMessage::Chat(Message::CancelSpeech),
-                )
+                cancel()
             } else {
-                let target = self
+                let recording = self
                     .talk
                     .as_ref()
-                    .map_or(&self.tabs.prefs.talk, |(target, _)| target);
-                let recording = self.talk.as_ref().is_some_and(|(_, talk)| talk.recording());
+                    .is_some_and(|speech| speech.talk.recording());
+                let label = match self.talk {
+                    Some(_) if recording => tr("Listening").to_owned(),
+                    Some(_) => tr("Transcribing").to_owned(),
+                    None => format!("{} · {button} / F5", tr("Hold to Talk")),
+                };
+                let target = &self.tabs.prefs.talk;
                 row![
                     press_button(
-                        action(
-                            text(tr(if recording {
-                                "Listening"
-                            } else {
-                                "Hold to Talk"
-                            }))
-                            .size(15),
-                            recording
-                        ),
-                        RoomMessage::Chat(Message::TalkDown(target.clone())),
-                        RoomMessage::Chat(Message::TalkUp),
+                        action(text(label).size(15), recording),
+                        RoomMessage::Chat(self.talk_down(TalkInput::Pointer)),
+                        RoomMessage::Chat(Message::TalkUp(TalkInput::Pointer)),
                     ),
-                    press(
-                        action(
-                            text(format!("{}  ▴", view::shorten(&target.caption(), 18)))
-                                .shaping(text::Shaping::Advanced)
-                                .color(target.tint())
-                                .size(15),
-                            false
-                        ),
-                        RoomMessage::Chat(Message::Menu(Menu::Talk))
-                    ),
+                    if self.talk.is_some() {
+                        cancel()
+                    } else {
+                        press(
+                            action(
+                                text(format!("{}  ▴", view::shorten(&target.caption(), 18)))
+                                    .shaping(text::Shaping::Advanced)
+                                    .color(target.tint())
+                                    .size(15),
+                                false,
+                            ),
+                            RoomMessage::Chat(Message::Menu(Menu::Talk)),
+                        )
+                    },
                 ]
                 .spacing(4)
                 .into()
@@ -626,6 +673,7 @@ impl State {
         controls: Option<&InputControls>,
         options: Options,
         layout: Layout,
+        talk_button: &str,
     ) -> Pane<'a> {
         let draft = self.draft.text();
         let error = (!draft.is_empty())
@@ -749,7 +797,7 @@ impl State {
                     Row::new()
                         .push_maybe(
                             (layout == Layout::Room)
-                                .then(|| self.voice_controls())
+                                .then(|| self.voice_controls(talk_button))
                                 .flatten()
                         )
                         .push(

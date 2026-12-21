@@ -580,6 +580,25 @@ impl WinePost {
         }
     }
 
+    pub(crate) fn type_draft(
+        &self,
+        text: &str,
+        mut focused: impl FnMut() -> bool,
+    ) -> io::Result<()> {
+        if text.len() > 255 || text.starts_with('/') || text.chars().any(char::is_control) {
+            return Err(io::Error::other("Invalid chat draft."));
+        }
+        let mut channel = self.channel()?;
+        let started = SystemTime::now();
+        for ch in text.chars() {
+            if !focused() {
+                return Err(io::Error::other("Chat focus changed."));
+            }
+            channel.send_key(TouchKey::Character(ch), started, started + POST_TIME)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn post_key(
         &self,
         key: TouchKey,

@@ -5,8 +5,8 @@ use iced::{Alignment, Color, Element, Fill, Font, Rectangle};
 
 use super::crossbar::{GOLD, IVORY};
 use super::{
-    Action, AppUpdate, Launcher, Layout, Message, Overlay, PANEL_SCROLL, PROTON_VERSION, Page,
-    Region, focus_bounds, settings, styled_body_text,
+    Action, AppUpdate, Command, Launcher, Layout, Message, Overlay, PANEL_SCROLL, PROTON_VERSION,
+    Page, Phase, Region, focus_bounds, settings, styled_body_text,
 };
 use crate::companion::paint;
 use crate::localization::tr;
@@ -237,15 +237,22 @@ pub(super) fn entries(launcher: &Launcher) -> Vec<Entry<'_>> {
     let actions: &[Action] = match &launcher.page {
         Page::Settings(page) => return settings::rows(launcher, page),
         Page::Addons(manager) => {
+            if matches!(manager.phase, Phase::SpeechTyping) {
+                return settings::speech_rows(&launcher.speech_download);
+            }
             return manager
                 .controls()
                 .into_iter()
                 .map(|control| Entry {
                     label: control.label.into(),
                     action: Action::Addon(control.input),
-                    value: control
-                        .value
-                        .map_or(Value::None, |value| Value::Text(value.into())),
+                    value: if control.input.command == Command::OpenVoice {
+                        settings::speech_value(&launcher.speech_download)
+                    } else {
+                        control
+                            .value
+                            .map_or(Value::None, |value| Value::Text(value.into()))
+                    },
                     enabled: true,
                 })
                 .collect();
@@ -368,6 +375,9 @@ fn command(launcher: &Launcher, action: Action, enabled: bool) -> Entry<'static>
         Action::Edit(_)
         | Action::Graphics
         | Action::Experimental
+        | Action::SpeechTyping
+        | Action::DownloadSpeechModel
+        | Action::SetSpeechTyping(_)
         | Action::Pick(_)
         | Action::Enhancements(_)
         | Action::AddonAutoUpdate(_)

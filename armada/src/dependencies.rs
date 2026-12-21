@@ -1,6 +1,7 @@
 mod archive;
 mod catalog;
 mod storage;
+pub(crate) use storage::validate_bundled_folder;
 #[cfg(test)]
 mod tests;
 mod updates;
@@ -30,8 +31,8 @@ use catalog::{POLESTAR, QUESTIEDB, SMART_GRAPHICS};
 use storage::{Directory, Stage, fold, owns};
 #[cfg(test)]
 use updates::pick_release;
-use updates::{Download, Version, transfer};
-pub(crate) use updates::{Release, check_releases};
+use updates::{Download, Version};
+pub(crate) use updates::{Release, check_releases, transfer};
 
 const IMPORT_OWNER: &str = "imported";
 
@@ -281,6 +282,7 @@ fn protected(key: &str) -> bool {
         return true;
     }
     [
+        "respecvoice",
         "questtrail",
         "questiedb",
         "polestar",

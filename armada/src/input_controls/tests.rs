@@ -2869,7 +2869,9 @@ fn collections_relays_each_press_once_and_releases_the_room_on_back() {
         );
     }
     let mut presses = f.controls.book_presses_at(f.now);
-    assert!(presses.pop_front() == Some(PadPress::PageRight) && presses.is_empty());
+    assert!(
+        presses.pop_front() == Some(PadEvent::Press(PadPress::PageRight)) && presses.is_empty()
+    );
     f.observe_at(
         json!({"type":"collpad","v":"co3","lost":"B","n":3}),
         f.now.wall,
@@ -4097,6 +4099,23 @@ impl Fixture {
         self.observe(doc);
         self.controls.tick_at(true, self.now);
     }
+}
+
+#[test]
+fn chat_relays_both_edges_of_the_talk_button_only_while_it_owns_the_pad() {
+    let (mut f, _) = chat_fixture(false);
+    f.observe(json!({"type":"guestpad","id":"chat","k":"PAD3","n":1}));
+    assert!(f.controls.book_presses_at(f.now).is_empty());
+    for (n, down) in [(2, true), (2, true), (3, false)] {
+        f.observe(json!({"type":"guestpad","id":"chat","k":"PAD3","n":n,"down":down}));
+    }
+    assert_eq!(
+        f.controls.book_presses_at(f.now),
+        [PadEvent::FaceLeftEdge(true), PadEvent::FaceLeftEdge(false)]
+    );
+    f.observe(json!({"type":"guestpad","id":"chat","lost":"taken","n":4}));
+    f.observe(json!({"type":"guestpad","id":"chat","k":"PAD3","n":5,"down":false}));
+    assert!(f.controls.book_presses_at(f.now).is_empty());
 }
 
 #[test]

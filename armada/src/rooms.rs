@@ -507,6 +507,7 @@ pub fn view<'a>(
             controls,
             typing,
             chat::Layout::Room,
+            controller.command_badge(controller::Face::X).symbol,
         ),
         "spellbook" | "spells" => {
             state

@@ -167,7 +167,7 @@ struct Visit {
     data: Option<SystemTime>,
     owner: Option<(SystemTime, Owner)>,
     seen: i64,
-    presses: VecDeque<PadPress>,
+    presses: VecDeque<PadEvent>,
     collections: collections::Feed,
     macros: macros::Feed,
     pending: Option<Pending>,
@@ -188,8 +188,8 @@ struct Pending {
 }
 
 impl Visit {
-    fn press(&mut self, count: i64, key: Option<&str>) {
-        if let Some(key) = key.and_then(PadPress::parse)
+    fn press(&mut self, count: i64, event: Option<PadEvent>) {
+        if let Some(event) = event
             && self.confirmed
             && self.leaving.is_none()
             && count > self.seen
@@ -200,7 +200,7 @@ impl Visit {
             self.controller = true;
             self.seen = count;
             if self.presses.len() < 16 {
-                self.presses.push_back(key);
+                self.presses.push_back(event);
             }
         }
     }
@@ -325,8 +325,17 @@ impl Book {
                     v.controller = false;
                     v.presses.clear();
                     self.chat.cancel();
-                } else if let Some(count) = doc.get("n").and_then(Value::as_i64) {
-                    v.press(count, doc.get("k").and_then(Value::as_str));
+                } else if v.controller
+                    && let Some(count) = doc.get("n").and_then(Value::as_i64)
+                {
+                    let event = match doc.get("k").and_then(Value::as_str) {
+                        Some("PAD3") => doc
+                            .get("down")
+                            .and_then(Value::as_bool)
+                            .map(PadEvent::FaceLeftEdge),
+                        key => key.and_then(PadPress::parse).map(PadEvent::Press),
+                    };
+                    v.press(count, event);
                 }
             }
             Some("spellsctl") if v.page == Page::Legacy => {
@@ -463,11 +472,11 @@ pub(super) fn taps(
 }
 
 impl InputControls {
-    pub(crate) fn book_presses(&mut self) -> VecDeque<PadPress> {
+    pub(crate) fn book_presses(&mut self) -> VecDeque<PadEvent> {
         self.book_presses_at(Clock::now())
     }
 
-    pub(in crate::input_controls) fn book_presses_at(&mut self, now: Clock) -> VecDeque<PadPress> {
+    pub(in crate::input_controls) fn book_presses_at(&mut self, now: Clock) -> VecDeque<PadEvent> {
         let Some(v) = &mut self.state.book.visit else {
             return VecDeque::new();
         };

@@ -1231,5 +1231,22 @@
   "Finishing installation…": "Fin de l’installation…",
   "Cancelling installation…": "Annulation de l’installation…",
   "Armada Proton installation failed": "Échec de l’installation d’Armada Proton",
-  "Could not reach GitHub. Check your connection and try again.": "Connexion à GitHub impossible. Vérifiez votre connexion et réessayez."
+  "Could not reach GitHub. Check your connection and try again.": "Connexion à GitHub impossible. Vérifiez votre connexion et réessayez.",
+  "Transcribing": "Transcription",
+  "Enable Speech typing in launcher Settings.": "Activez la dictée vocale dans les paramètres du lanceur.",
+  "Speech typing": "Dictée vocale",
+  "Model required": "Modèle requis",
+  "Downloading…": "Téléchargement…",
+  "Download failed": "Échec du téléchargement",
+  "Custom model": "Modèle personnalisé",
+  "Download English model (60 MB)": "Télécharger le modèle anglais (60 Mo)",
+  "Optional add-on for local voice typing in WoW, with or without Respec enhancements.": "Add-on facultatif pour la dictée locale dans WoW, avec ou sans les améliorations Respec.",
+  "Download the English model to enable Respec Voice. The add-on installs when you select Play.": "Téléchargez le modèle anglais pour activer Respec Voice. L’add-on s’installe lorsque vous sélectionnez Jouer.",
+  "Downloading the English speech model. You can leave this page while it downloads.": "Téléchargement du modèle de dictée en anglais. Vous pouvez quitter cette page pendant le téléchargement.",
+  "The English model is downloaded. Turn Respec Voice on, then select Play to install the add-on.": "Le modèle anglais est téléchargé. Activez Respec Voice, puis sélectionnez Jouer pour installer l’add-on.",
+  "Speech typing uses Whisper base.en on this device ({backend}). Changes apply the next time you select Play.": "La dictée utilise Whisper base.en sur cet appareil ({backend}). Les changements s’appliquent la prochaine fois que vous sélectionnez Jouer.",
+  "Speech typing uses the model set by DSF_WHISPER_MODEL ({backend}).": "La dictée utilise le modèle défini par DSF_WHISPER_MODEL ({backend}).",
+  "Could not download the speech model. {error}": "Impossible de télécharger le modèle de dictée. {error}",
+  "Could not change speech typing. {error}": "Impossible de modifier le réglage de la dictée. {error}",
+  "The download stopped unexpectedly.": "Le téléchargement s’est interrompu de façon inattendue."
 }

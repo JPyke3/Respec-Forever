@@ -1,0 +1,7 @@
+## Interface: 16001
+## Title: Respec Voice
+## Notes: Hold to dictate an unsent chat draft.
+## Version: 1
+## X-Respec-Voice: 1
+
+Voice.lua
