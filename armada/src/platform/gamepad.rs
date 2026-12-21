@@ -371,19 +371,26 @@ struct EvdevPad {
 
 struct LauncherEvdev<'a> {
     queue: &'a Mutex<PadQueue>,
+    steam_only: bool,
 }
 
 impl<'a> LauncherEvdev<'a> {
     fn new(
         queue: &'a Mutex<PadQueue>,
-        _steam_launch: bool,
-        _pads: impl Iterator<Item = bool>,
+        steam_launch: bool,
+        mut steam_pads: impl Iterator<Item = bool>,
     ) -> Self {
-        Self { queue }
+        Self {
+            queue,
+            steam_only: steam_launch && steam_pads.any(|steam| steam),
+        }
     }
 
-    fn observe(&self, controls: &mut PadControls, _steam_pad: bool, event: InputEvent) {
-        if let Some(button) = controls.event(event) {
+    fn observe(&self, controls: &mut PadControls, steam_pad: bool, event: InputEvent) {
+        let Some(button) = controls.event(event) else {
+            return;
+        };
+        if !self.steam_only || steam_pad {
             self.queue
                 .lock()
                 .unwrap()
@@ -1107,7 +1114,7 @@ mod tests {
         };
         let physical_id = InputId::new(BusType::BUS_USB, 0x045e, 0x028e, 1);
         let steam_id = InputId::new(BusType::BUS_USB, 0x28de, 0x11ff, 1);
-        let thor = route::is_steam_pad(Some("InputPlumber Xbox 360 Controller"), &physical_id);
+        let thor = route::is_steam_pad(Some("Microsoft X-Box 360 pad"), &physical_id);
         let steam = route::is_steam_pad(Some("Microsoft X-Box 360 pad 0"), &steam_id);
         let mirror = route::is_steam_pad(Some(route::MIRROR_NAME), &steam_id);
         let mut thor_controls = PadControls::default();
