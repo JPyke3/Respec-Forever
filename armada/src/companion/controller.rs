@@ -774,7 +774,7 @@ mod tests {
                 serde_json::json!({"face": "PAD3", "shoulder": "PADLSHOULDER"}),
                 Face::X,
                 Some(TalkShoulder::Left),
-                "L + Y",
+                "L1 + Y",
                 "LB + X",
             ),
             (
