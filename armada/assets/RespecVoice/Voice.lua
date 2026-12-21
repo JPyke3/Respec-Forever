@@ -1,3 +1,5 @@
+local addonName = ...
+
 BINDING_HEADER_RESPECVOICE = "Respec Voice"
 BINDING_NAME_RESPECVOICE_HOLD = "Hold to Talk"
 
@@ -8,6 +10,7 @@ local WEST_BUTTON = "PAD3"
 local PAD = "RespecVoice pad " .. string.rep("x", 500)
 local PAD_LINES = math.ceil(61440 / (500 + 29))
 
+local controller = CreateFrame("Frame", nil, UIParent)
 local button = CreateFrame("Button", "RespecVoiceMicButton", UIParent)
 button:SetSize(36, 36)
 button:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", 22, 230)
@@ -23,7 +26,7 @@ icon:SetSize(24, 24)
 icon:SetPoint("CENTER")
 button:SetHighlightTexture("Interface\\Buttons\\UI-Common-MouseHilight")
 
-local badge = CreateFrame("Frame", nil, button)
+local badge = CreateFrame("Frame", nil, controller)
 badge:SetPoint("BOTTOM", button, "TOP", 0, 5)
 badge:SetClampedToScreen(true)
 local backdrop = badge:CreateTexture(nil, "BACKGROUND")
@@ -33,6 +36,7 @@ local caption = badge:CreateFontString(nil, "ARTWORK", "GameFontNormal")
 caption:SetPoint("CENTER")
 
 local held, session, noticeUntil, westArmed
+local preferences
 local lastId = 0
 local watched = setmetatable({}, { __mode = "k" })
 
@@ -81,21 +85,11 @@ local function focused(box)
     return box:IsVisible() and box:HasFocus() and GetCurrentKeyBoardFocus() == box
 end
 
-local function activeChat()
-    local active = ChatFrameUtil and ChatFrameUtil.GetActiveWindow or ChatEdit_GetActiveWindow
-    return active()
-end
-
-local function openChat()
-    local chat = ChatFrameUtil
-    local choose = chat and chat.ChooseBoxForSend or ChatEdit_ChooseBoxForSend
-    local activate = chat and chat.ActivateChat or ChatEdit_ActivateChat
-    local box = activeChat()
+local function focusedChat()
     local focus = GetCurrentKeyBoardFocus()
-    if focus and focus ~= box then return end
-    if not box then box = choose() end
-    if box and not focused(box) then activate(box) end
-    if box and focused(box) then return box end
+    if not focus then return end
+    local active = ChatFrameUtil and ChatFrameUtil.GetActiveWindow or ChatEdit_GetActiveWindow
+    if active and active() == focus and focused(focus) then return focus end
 end
 
 local function cancelForBox(box)
@@ -132,22 +126,18 @@ end
 
 local function begin(control, key, west)
     if not west then resetWest() end
-    if held or not button:IsVisible() then return end
+    if held or not controller:IsVisible() then return end
     cancel()
     held = { control = control, key = key, west = west }
-    if not C_Log or type(C_Log.LogMessage) ~= "function" then
-        show("Voice unavailable", 0.37, 0.15, 0.18, 2)
-        return
-    end
 
     local ok, box = true, west and west.box
-    if not west then ok, box = pcall(openChat) end
+    if not west then ok, box = pcall(focusedChat) end
     if not ok or not box then
-        show("Focus game chat to talk", 0.37, 0.15, 0.18, 2)
+        show("Open game chat, then hold to talk", 0.37, 0.15, 0.18, 2)
         return
     end
 
-    if not watch(box) then
+    if not C_Log or type(C_Log.LogMessage) ~= "function" or not watch(box) then
         show("Voice unavailable", 0.37, 0.15, 0.18, 2)
         return
     end
@@ -183,10 +173,8 @@ local function release(control)
 end
 
 local function sampleWest()
-    local focus = GetCurrentKeyBoardFocus()
-    if not focus then return end
-    local box = activeChat()
-    if box ~= focus or not focused(box) then return end
+    local box = focusedChat()
+    if not box then return end
 
     local primary, secondary = GetBindingKey("RESPECVOICE_HOLD")
     if primary ~= nil or secondary ~= nil then return end
@@ -258,7 +246,7 @@ local function physicalKey(binding)
 end
 
 local function tick()
-    pollWest()
+    if preferences.holdLeftFaceButton then pollWest() end
     local now = (session or noticeUntil) and GetTime()
     if session then
         if not focused(session.box) then
@@ -287,8 +275,11 @@ function RespecVoice_Hold(keystate)
     end
 end
 
-button:SetScript("OnMouseDown", function(_, mouseButton)
-    if mouseButton == "LeftButton" then begin("mouse") end
+EventRegistry:RegisterCallback("UI.QueryStickyFocusFrames", function(self, request)
+    if self:IsVisible() and focusedChat() then request:AddFrame(self) end
+end, button)
+button:SetScript("OnMouseDown", function(self, mouseButton)
+    if mouseButton == "LeftButton" and self:IsVisible() then begin("mouse") end
 end)
 local function mouseUp(mouseButton)
     if mouseButton == "LeftButton" then release("mouse") end
@@ -304,8 +295,8 @@ end)
 button:SetScript("OnEnter", function(self)
     GameTooltip:SetOwner(self, "ANCHOR_TOPRIGHT")
     GameTooltip:SetText("Respec Voice")
-    GameTooltip:AddLine("Hold to see live captions. Release to draft.", 1, 1, 1)
-    GameTooltip:AddLine("With Hold to Talk unbound, hold the west face button by itself in focused game chat.", 1, 1, 1, true)
+    GameTooltip:AddLine("Open game chat and leave it focused. Hold to see live captions. Release to draft.", 1, 1, 1, true)
+    GameTooltip:AddLine("If enabled and Hold to Talk is unbound, hold the left face button by itself.", 1, 1, 1, true)
     GameTooltip:AddLine("Right-drag to move. Bind Hold to Talk in Key Bindings.", 1, 1, 1, true)
     GameTooltip:Show()
 end)
@@ -315,10 +306,43 @@ local function stop()
     held = nil
     cancel()
 end
-button:SetScript("OnHide", stop)
-button:RegisterEvent("GLOBAL_MOUSE_UP")
-button:RegisterEvent("PLAYER_LEAVING_WORLD")
-button:RegisterEvent("PLAYER_LOGOUT")
+
+local function loadPreferences()
+    if type(RespecVoiceDB) ~= "table" then RespecVoiceDB = {} end
+    preferences = RespecVoiceDB
+    if type(preferences.showMicrophoneButton) ~= "boolean" then preferences.showMicrophoneButton = true end
+    if type(preferences.holdLeftFaceButton) ~= "boolean" then preferences.holdLeftFaceButton = true end
+    button:SetShown(preferences.showMicrophoneButton)
+
+    local settings = Settings
+    if not settings or not settings.RegisterVerticalLayoutCategory or not settings.RegisterAddOnSetting
+        or not settings.VarType or not settings.VarType.Boolean or not settings.Default or not settings.Default.True
+        or not settings.CreateCheckbox or not settings.RegisterAddOnCategory then
+        return
+    end
+
+    local category = settings.RegisterVerticalLayoutCategory("Respec Voice")
+    local showMic = settings.RegisterAddOnSetting(category, "RespecVoice_ShowMicrophoneButton",
+        "showMicrophoneButton", preferences, settings.VarType.Boolean, "Show microphone button", settings.Default.True)
+    showMic:SetValueChangedCallback(function(_, value) button:SetShown(value) end)
+    settings.CreateCheckbox(category, showMic,
+        "Show the movable microphone button. Open game chat and keep it focused while holding to talk.")
+
+    local holdLeft = settings.RegisterAddOnSetting(category, "RespecVoice_HoldLeftFaceButton",
+        "holdLeftFaceButton", preferences, settings.VarType.Boolean, "Hold left face button in chat", settings.Default.True)
+    holdLeft:SetValueChangedCallback(function(_, value)
+        if not value then resetWest() end
+    end)
+    settings.CreateCheckbox(category, holdLeft,
+        "Hold the left face button by itself while game chat is focused. A custom Hold to Talk binding overrides this shortcut.")
+    settings.RegisterAddOnCategory(category)
+end
+
+controller:SetScript("OnHide", stop)
+controller:RegisterEvent("ADDON_LOADED")
+controller:RegisterEvent("GLOBAL_MOUSE_UP")
+controller:RegisterEvent("PLAYER_LEAVING_WORLD")
+controller:RegisterEvent("PLAYER_LOGOUT")
 local westEvents = {
     UPDATE_BINDINGS = true,
     GAME_PAD_CONNECTED = true,
@@ -326,16 +350,21 @@ local westEvents = {
     GAME_PAD_CONFIGS_CHANGED = true,
 }
 for event in pairs(westEvents) do
-    pcall(button.RegisterEvent, button, event)
+    pcall(controller.RegisterEvent, controller, event)
 end
-button:SetScript("OnEvent", function(_, event, mouseButton)
-    if event == "GLOBAL_MOUSE_UP" then
-        mouseUp(mouseButton)
+controller:SetScript("OnEvent", function(self, event, arg)
+    if event == "ADDON_LOADED" then
+        if arg == addonName then
+            self:UnregisterEvent(event)
+            loadPreferences()
+            self:SetScript("OnUpdate", tick)
+        end
+    elseif event == "GLOBAL_MOUSE_UP" then
+        mouseUp(arg)
     elseif westEvents[event] then
         resetWest()
     else
         stop()
     end
 end)
-button:SetScript("OnUpdate", tick)
 show()

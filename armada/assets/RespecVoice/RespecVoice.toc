@@ -3,5 +3,6 @@
 ## Notes: Hold to dictate an unsent chat draft.
 ## Version: 1
 ## X-Respec-Voice: 1
+## SavedVariables: RespecVoiceDB
 
 Voice.lua

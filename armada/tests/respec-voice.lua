@@ -4,9 +4,9 @@ local now, focus, active = 100, nil, nil
 local keyDown, moving, placed = false, false, false
 local primary, secondary = "F7", "CTRL-F8"
 local reject, wire, buffered, bytes = nil, {}, {}, 0
-local mic, badge, caption
+local mic, badge, caption, controller
 
-local function widget()
+local function widget(parent)
     local scripts, hooks, events = {}, {}, {}
     local parts = {
         visible = true,
@@ -22,8 +22,13 @@ local function widget()
             hooks[name] = fn
         end,
         RegisterEvent = function(_, name) events[name] = true end,
-        SetShown = function(self, value) self.visible = value end,
-        IsVisible = function(self) return self.visible end,
+        UnregisterEvent = function(_, name) events[name] = nil end,
+        SetShown = function(self, value)
+            local wasVisible = self:IsVisible()
+            self.visible = value
+            if wasVisible and not self:IsVisible() then self:fire("OnHide") end
+        end,
+        IsVisible = function(self) return self.visible and (not parent or parent:IsVisible()) end,
         HasFocus = function(self) return focus == self end,
         CreateTexture = function()
             return { SetAllPoints = noop, SetAtlas = noop, SetSize = noop, SetPoint = noop, SetColorTexture = noop }
@@ -52,21 +57,32 @@ local function widget()
 end
 
 UIParent = widget()
-CreateFrame = function(kind)
+CreateFrame = function(kind, _, parent)
+    local frame = widget(parent)
     if kind == "Button" then
-        mic = widget()
-        return mic
+        mic = frame
+    elseif parent == UIParent then
+        controller = frame
+    else
+        badge = frame
     end
-    badge = widget()
-    return badge
+    return frame
 end
 
 local chat, elsewhere = widget(), widget()
-local function activate(box) focus, active = box, box end
+local function openNativeChat() focus, active = chat, chat end
 ChatFrameUtil = {
     GetActiveWindow = function() return active end,
     ChooseBoxForSend = function() return chat end,
-    ActivateChat = activate,
+    ActivateChat = function(box) focus, active = box, box end,
+}
+local stickyEvent = "UI.QueryStickyFocusFrames"
+local stickyCallback, stickyOwner
+EventRegistry = {
+    RegisterCallback = function(_, event, callback, owner)
+        assert(event == stickyEvent)
+        stickyCallback, stickyOwner = callback, owner
+    end,
 }
 GetCurrentKeyBoardFocus = function() return focus end
 GetTime = function() return now end
@@ -98,14 +114,53 @@ local function log(line)
 end
 C_Log = { LogMessage = log }
 
+local options, registeredOptions
+local checkboxes, settingIds = {}, {}
+Settings = {
+    VarType = { Boolean = "boolean" },
+    Default = { True = true },
+    RegisterVerticalLayoutCategory = function(name)
+        options = { name = name }
+        return options
+    end,
+    RegisterAddOnSetting = function(category, id, field, db, kind, label, default)
+        assert(category == options and not settingIds[id])
+        assert(kind == "boolean" and default == true and db == RespecVoiceDB)
+        settingIds[id] = true
+        return {
+            label = label,
+            GetValue = function() return db[field] end,
+            SetValueChangedCallback = function(self, callback) self.callback = callback end,
+            SetValue = function(self, value)
+                db[field] = value
+                self.callback(self, value)
+            end,
+        }
+    end,
+    CreateCheckbox = function(category, setting, tooltip)
+        assert(category == options and type(tooltip) == "string" and not checkboxes[setting.label])
+        checkboxes[setting.label] = setting
+    end,
+    RegisterAddOnCategory = function(category) registeredOptions = category end,
+}
+
 local dir = "armada/assets/RespecVoice/"
 local tocFile = assert(io.open(dir .. "RespecVoice.toc"))
 local toc = tocFile:read("*a")
 tocFile:close()
 assert(toc:find("## Interface: 16001\n", 1, true))
 assert(toc:find("## X-Respec-Voice: 1\n", 1, true))
+assert(toc:find("## SavedVariables: RespecVoiceDB\n", 1, true))
 assert(not toc:find("Dependencies:", 1, true))
-dofile(dir .. "Voice.lua")
+local loadVoice = assert(loadfile(dir .. "Voice.lua"))
+loadVoice("RespecVoice")
+controller:event("ADDON_LOADED", "AnotherAddOn")
+assert(RespecVoiceDB == nil and registeredOptions == nil, "settings must wait for Respec Voice's saved variables")
+controller:event("ADDON_LOADED", "RespecVoice")
+assert(registeredOptions and registeredOptions.name == "Respec Voice")
+local showMicrophone = assert(checkboxes["Show microphone button"])
+local holdLeft = assert(checkboxes["Hold left face button in chat"])
+assert(showMicrophone:GetValue() == true and holdLeft:GetValue() == true and mic:IsVisible())
 
 local bindings = assert(io.open(dir .. "Bindings.xml"))
 local xml = bindings:read("*a")
@@ -116,11 +171,11 @@ local bind = assert(loadstring("return function(keystate) " .. body .. " end"))(
 
 local function advance(seconds)
     now = now + seconds
-    mic:fire("OnUpdate")
+    if controller:IsVisible() then controller:fire("OnUpdate") end
 end
 
 local function status(expected)
-    local actual = badge.visible and caption.text or nil
+    local actual = badge:IsVisible() and caption.text or nil
     assert(actual == expected, string.format("expected status %s, got %s", tostring(expected), tostring(actual)))
 end
 
@@ -145,13 +200,33 @@ local function unchanged()
     assert(#wire == lineNumber, "unexpected voice event")
 end
 
+local function mouseDown(frame)
+    if not frame:IsVisible() then frame = elsewhere end
+    if focus and focus ~= frame then
+        local sticky
+        if stickyCallback then
+            stickyCallback(stickyOwner, {
+                AddFrame = function(_, candidate)
+                    sticky = sticky or (candidate == frame and candidate:IsVisible())
+                end,
+            })
+        end
+        if not sticky then
+            local lost = focus
+            focus = nil
+            lost:fire("OnEditFocusLost")
+        end
+    end
+    frame:fire("OnMouseDown", "LeftButton")
+end
+
 local function press()
-    mic:fire("OnMouseDown", "LeftButton")
+    mouseDown(mic)
 end
 
 local function release()
-    mic:event("GLOBAL_MOUSE_UP", "LeftButton")
-    mic:fire("OnMouseUp", "LeftButton")
+    controller:event("GLOBAL_MOUSE_UP", "LeftButton")
+    if mic:IsVisible() then mic:fire("OnMouseUp", "LeftButton") end
 end
 
 status(nil)
@@ -162,14 +237,27 @@ assert(not moving and placed)
 unchanged()
 
 press()
-assert(focus == chat, "the native draft must be focused before capture")
+assert(focus == nil and active == nil, "the mic opened chat instead of requiring native focus")
+status("Open game chat, then hold to talk")
+release()
+unchanged()
+
+bind("down")
+assert(focus == nil and active == nil, "the binding opened chat instead of requiring native focus")
+status("Open game chat, then hold to talk")
+bind("up")
+unchanged()
+
+openNativeChat()
+chat.text = "private draft café"
+press()
+assert(focus == chat, "the global mouse-down cleared chat focus before the mic hold")
 status("Listening")
 expect("down")
 release()
 status("Processing")
 expect("up")
 assert(focus == chat)
-chat.text = "private draft café"
 for _ = 1, 5 do
     chat:fire("OnTextChanged", true)
     advance(0.08)
@@ -199,22 +287,29 @@ assert(focus == chat and chat.text == "private draft café")
 
 press()
 expect("down")
-focus = elsewhere
-chat:fire("OnEditFocusLost")
+mouseDown(elsewhere)
+assert(focus == nil, "clicking outside the mic should still clear chat focus")
 expect("cancel")
 release()
-press()
+focus = elsewhere
+bind("down")
 unchanged()
 assert(focus == elsewhere, "voice must not steal another editor's focus")
+bind("up")
+press()
+assert(focus == nil, "the mic must not keep another editor focused")
+status("Open game chat, then hold to talk")
 release()
+unchanged()
 
-activate(chat)
+openNativeChat()
 press()
 expect("down")
 focus = nil
 release()
 expect("cancel")
 
+openNativeChat()
 press()
 expect("down")
 chat:fire("OnTextChanged", true)
@@ -243,7 +338,7 @@ focus = elsewhere
 chat:fire("OnEditFocusLost")
 expect("cancel")
 assert(focus == elsewhere)
-activate(chat)
+openNativeChat()
 
 press()
 expect("down")
@@ -266,9 +361,9 @@ press()
 expect("down")
 release()
 expect("up")
-mic:event("PLAYER_LOGOUT")
+controller:event("PLAYER_LOGOUT")
 expect("cancel")
-mic:event("PLAYER_LEAVING_WORLD")
+controller:event("PLAYER_LEAVING_WORLD")
 unchanged()
 
 C_Log = nil
@@ -296,6 +391,12 @@ ChatEdit_ChooseBoxForSend = ChatFrameUtil.ChooseBoxForSend
 ChatEdit_ActivateChat = ChatFrameUtil.ActivateChat
 ChatFrameUtil = nil
 focus, active, now = nil, nil, 5000000
+bind("down")
+assert(focus == nil and active == nil, "the legacy binding opened chat instead of requiring native focus")
+status("Open game chat, then hold to talk")
+bind("up")
+unchanged()
+openNativeChat()
 bind("down")
 expect("down")
 assert(focus == chat)
@@ -338,7 +439,7 @@ focus = elsewhere
 west(true)
 unchanged()
 assert(focus == elsewhere and probes == 0, "fallback must stay idle outside native chat")
-activate(chat)
+openNativeChat()
 west(true)
 unchanged()
 west(false)
@@ -360,7 +461,7 @@ unchanged()
 focus = nil
 chat:fire("OnEditFocusLost")
 buttons[4] = true
-activate(chat)
+openNativeChat()
 advance(0.01)
 unchanged()
 west(false)
@@ -369,7 +470,7 @@ expect("down")
 focus = nil
 chat:fire("OnEditFocusLost")
 expect("cancel")
-activate(chat)
+openNativeChat()
 west(true)
 west(false)
 unchanged()
@@ -400,9 +501,9 @@ for slot = 1, 2 do
 end
 
 primary = "F7"
-mic:event("UPDATE_BINDINGS")
+controller:event("UPDATE_BINDINGS")
 primary = nil
-mic:event("UPDATE_BINDINGS")
+controller:event("UPDATE_BINDINGS")
 west(true)
 unchanged()
 west(false)
@@ -413,7 +514,7 @@ west(false)
 west(true)
 expect("down")
 connected = false
-mic:event("GAME_PAD_DISCONNECTED")
+controller:event("GAME_PAD_DISCONNECTED")
 expect("cancel")
 west(false)
 unchanged()
@@ -481,10 +582,85 @@ west(false)
 unchanged()
 west(true)
 expect("down")
-mic:event("UPDATE_BINDINGS")
+controller:event("UPDATE_BINDINGS")
 expect("cancel")
 west(true)
 west(false)
 unchanged()
 
-print("Respec Voice manual and west holds, focus and device safety, draft, and failures passed")
+press()
+expect("down")
+showMicrophone:SetValue(false)
+assert(not mic:IsVisible() and focus == chat)
+status("Listening")
+release()
+expect("up")
+status("Processing")
+press()
+assert(focus == nil, "the hidden microphone intercepted a click")
+expect("cancel")
+
+openNativeChat()
+west(false)
+west(true)
+expect("down")
+status("Listening")
+holdLeft:SetValue(false)
+expect("cancel")
+assert(focus == chat)
+west(false)
+west(true)
+unchanged()
+
+primary = "F7"
+bind("down")
+expect("down")
+status("Listening")
+bind("up")
+expect("up")
+chat:fire("OnKeyDown", "BACKSPACE")
+expect("cancel")
+primary = nil
+
+showMicrophone:SetValue(true)
+press()
+expect("down")
+release()
+expect("up")
+chat:fire("OnKeyDown", "BACKSPACE")
+expect("cancel")
+holdLeft:SetValue(true)
+west(true)
+unchanged()
+west(false)
+west(true)
+expect("down")
+west(false)
+expect("up")
+chat:fire("OnKeyDown", "BACKSPACE")
+expect("cancel")
+
+showMicrophone:SetValue(false)
+holdLeft:SetValue(false)
+local savedPreferences = RespecVoiceDB
+RespecVoiceDB = nil
+Settings = nil
+loadVoice("RespecVoice")
+RespecVoiceDB = savedPreferences
+controller:event("ADDON_LOADED", "RespecVoice")
+assert(not mic:IsVisible(), "the saved microphone preference was lost")
+chat = widget()
+openNativeChat()
+west(false)
+west(true)
+unchanged()
+secondary, keyDown = "CTRL-F8", true
+bind("down")
+expect("down")
+status("Listening")
+keyDown = false
+advance(0.01)
+expect("up")
+status("Processing")
+
+print("Respec Voice holds, focus and device safety, drafts, failures, and saved options passed")

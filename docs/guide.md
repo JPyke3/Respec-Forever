@@ -156,7 +156,9 @@ When you press **Send**, the add-on writes the message text and destination to t
 
 Before you play, open **Add-ons → Respec Voice → Download English model (60 MB)**. **Settings → Speech typing** opens the same controls. Respec verifies Whisper base.en and turns on dictation. Choose **Off** to keep the model for later. The AppImage includes the recognizer. Your system needs PipeWire’s `pw-record`.
 
-**In WoW**, focus the chat box and hold the left face button by itself. That’s **X** on Xbox layouts and **Y** on Nintendo layouts. You can also hold the microphone on screen. Right-drag to move it. To change the default, assign **Respec Voice → Hold to Talk** in WoW’s Key Bindings. Respec Voice works with enhancements on or off.
+**In WoW**, open the chat box first. Keep it focused and hold the microphone on screen or the left face button by itself. That’s **X** on Xbox layouts and **Y** on Nintendo layouts. Right-drag to move the microphone.
+
+In **Options → AddOns → Respec Voice**, you can hide the microphone or turn off the left face button shortcut. A custom **Respec Voice → Hold to Talk** binding in WoW’s **Key Bindings** overrides that shortcut. All three controls require an open chat box. Respec Voice works with enhancements on or off.
 
 **In companion Chat**, choose a destination beside **Hold to Talk**. Hold the same left face button, **F5** with the companion focused, or the button on screen.
 
