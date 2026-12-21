@@ -57,6 +57,16 @@ for map in city-of-dalaran excavation-site-wetlands hall-of-thanes ruins-of-lord
 done
 install -m644 armada/harvest/LICENSE.CascLib "$app/notices/"
 install -m755 "$rust_binary" "$app/armada/respec"
+if [[ -z ${APPIMAGE_WHISPER_DIR:-} ]]; then
+    APPIMAGE_WHISPER_DIR="$work/whisper"
+    armada/build-whisper.sh "$APPIMAGE_WHISPER_DIR"
+fi
+install -m755 "$APPIMAGE_WHISPER_DIR/whisper-cli" "$app/armada/"
+install -m644 "$APPIMAGE_WHISPER_DIR/LICENSE.whisper.cpp" "$app/notices/"
+if [[ -n ${APPIMAGE_WHISPER_NPU_DIR:-} ]]; then
+    install -m755 "$APPIMAGE_WHISPER_NPU_DIR/whisper-npu" "$app/armada/"
+    install -m644 "$APPIMAGE_WHISPER_NPU_DIR"/libggml-htp-*.so "$app/armada/"
+fi
 cargo metadata --locked --format-version 1 --filter-platform aarch64-unknown-linux-gnu \
     --manifest-path armada/Cargo.toml > "$work/cargo-metadata.json"
 python3 - "$work/cargo-metadata.json" "$app/notices/rust" <<'PYTHON'

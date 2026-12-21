@@ -183,7 +183,7 @@ pub(crate) fn check_releases(
         .collect()
 }
 
-pub(super) fn transfer(
+pub(crate) fn transfer(
     url: &str,
     output: &mut (impl Write + Send),
     limit: u64,

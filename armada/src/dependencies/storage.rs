@@ -411,7 +411,7 @@ fn check_moves(
     Ok(())
 }
 
-fn validate_bundled_folder(path: &Path, name: &str) -> io::Result<()> {
+pub(crate) fn validate_bundled_folder(path: &Path, name: &str) -> io::Result<()> {
     let unknown = || {
         io::Error::other(format!(
             "Could not verify the bundled add-on {name}. Move that folder out of Interface/AddOns or Interface/{PARKED_ADDONS} and try again."
@@ -438,7 +438,11 @@ fn validate_bundled_folder(path: &Path, name: &str) -> io::Result<()> {
         file.take(64 * 1024).read_to_end(&mut bytes)?;
         if bytes.split(|&byte| byte == b'\n').any(|line| {
             line.trim_ascii()
-                .eq_ignore_ascii_case(b"## Author: DS Forever")
+                .eq_ignore_ascii_case(if name.eq_ignore_ascii_case("RespecVoice") {
+                    b"## X-Respec-Voice: 1"
+                } else {
+                    b"## Author: DS Forever"
+                })
         }) {
             return Ok(());
         }

@@ -45,6 +45,13 @@ fn steam_app_id(game_id: &str) -> Option<u32> {
     (app_id != 0).then_some(app_id)
 }
 
+pub(crate) fn steam_shortcut() -> Option<u32> {
+    env::var("SteamGameId")
+        .ok()
+        .and_then(|id| steam_app_id(&id))
+        .or_else(|| env::var("SteamAppId").ok().and_then(|id| steam_app_id(&id)))
+}
+
 pub(crate) fn wait_for_gamescope_window(
     child: &mut Child,
     game: &Game,
@@ -53,10 +60,7 @@ pub(crate) fn wait_for_gamescope_window(
 ) -> bool {
     let started = SystemTime::now();
     let data = game.root.join("Data/data");
-    let app_id = env::var("SteamGameId")
-        .ok()
-        .and_then(|id| steam_app_id(&id))
-        .or_else(|| env::var("SteamAppId").ok().and_then(|id| steam_app_id(&id)));
+    let app_id = steam_shortcut();
     let display = env::var("DISPLAY")
         .ok()
         .filter(|display| !display.is_empty())

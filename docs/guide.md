@@ -152,7 +152,31 @@ Open **Chat** or **Bags** from the Start ring. Home also offers a Chat shortcut 
 
 When you press **Send**, the add-on writes the message text and destination to the local game log (`Logs/General.log`) so Respec can check them before delivery. The record can remain even if sending fails. Review the log before sharing it.
 
-For optional offline dictation, install PipeWire’s `pw-record` and whisper.cpp’s `whisper-cli` on your path. Set `DSF_WHISPER_MODEL` to the absolute path of a local multilingual Whisper model. Hold **Hold to Talk** while speaking, then release it to transcribe. Review the draft before sending. Escape cancels recording. Respec removes the temporary audio and transcript when dictation finishes or you cancel.
+### Speech typing
+
+Before you play, open **Add-ons → Respec Voice → Spoken language**. Choose the language you’ll speak. This leaves the launcher and WoW languages alone. If you need a model, review the download and choose **Download and enable (60 MB)**. Respec verifies the file before switching. Choose **Off** to keep the model for later.
+
+English uses Whisper base.en. Spanish, French, German, Italian, Portuguese, Russian, Korean and Chinese share one multilingual Whisper base download. Once a model is installed, you can switch between its languages offline. The AppImage includes the recognizer. Your system needs PipeWire’s `pw-record`.
+
+**During play**, hold the left bumper, then hold the left face button for about half a second. That's **L1 + Y** on Thor's Nintendo layout or **LB + X** on Odin's Xbox layout. A microphone marks the shortcut on the bumper's targeting wing when the slot is free. Speak when **Listening** appears. Release both buttons to open WoW chat with an unsent draft.
+
+Wait for the transcript to finish and check the text and destination. Use WoW's **Send** or **Back** button. Back keeps the draft. The button hints follow the chat window and hide if there is no room around it.
+
+**For a command**, start with “slash” and say the command and its arguments. “Slash wave” drafts `/wave`. “Slash invite Aurora” drafts `/invite Aurora`. You can use WoW and add-on commands. Speak the command name your game accepts and check any names or targets before pressing **Send**. Releasing the button never runs the command. In companion Chat, copy a command into WoW to use it.
+
+To remap the shortcut, open **Options → AddOns → Respec Voice**. Under **Hold to talk**, move up or down with the D-pad and press **A** to select one choice. Pair **LB** or **RB** with **X**, **Y**, or **B**, or choose **X** alone or **Off**. The default is **LB + X**. WoW also receives the presses, so an assigned targeting action can still fire. A custom **Respec Voice → Hold to Talk** assignment in **Key Bindings** takes precedence over the selected preset.
+
+Respec Voice uses WoW's default `/` binding to open chat. If you changed that binding, open chat yourself and hold the on-screen microphone. The microphone requires a focused WoW chat box. With chat open, WoW can use the bumpers to switch chat tabs. Right-drag to move it, or hide it in **Options → AddOns → Respec Voice**. Respec Voice works with enhancements on or off.
+
+**In companion Chat**, choose a destination beside the microphone. Hold the same shortcut as in gameplay, hold the microphone on screen or hold **F5** with the companion focused. Release to review. Choose **Edit** to correct the text, then **Send** or **Copy draft**. Use **Type** for the keyboard or **Quick chat** for saved phrases.
+
+The add-on lists Xbox button names. The microphone in companion Chat shows the matching button icons for your layout. If you change the preset in WoW, the icons change with it. With the shortcut off or a custom key the companion can't use, you can still hold the microphone or **F5**.
+
+Live captions appear over WoW as you speak, including when you start from gameplay. In companion Chat they appear in the draft area. Words can change as Whisper hears more. Release to get an editable draft. Check names before you send it. Closing WoW chat cancels dictation. In companion Chat, **Back**, **Escape** or **Cancel** discards the recording or restores the previous draft.
+
+Audio stays on your device. Respec removes temporary recordings and transcripts after use. On compatible Snapdragon handhelds the Hexagon build tries the NPU and retries on the CPU if it fails. To use a local multilingual model, set `DSF_WHISPER_MODEL` to its absolute path. A custom model uses automatic detection until you pick a spoken language. Choose a language the model supports.
+
+### Steam shortcut settings
 
 Use Steam’s **Performance Overlay Level** to show MangoHud. For the operating system’s per-game tweaks, including Auto HDR, set the shortcut’s **Launch Options** to `/usr/libexec/armada/armada-game-launch %command%` and choose the HDR mode in Armada Control.
 

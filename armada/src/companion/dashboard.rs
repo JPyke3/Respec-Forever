@@ -13,7 +13,7 @@ use serde_json::Value;
 use super::bottom::{
     self, Belt, CardLook, CardSize, Docks, Edge, Layout, Preferences, Rest, Scene,
 };
-use super::controller::{self, Face, Glyphs, skills};
+use super::controller::{self, Face, Glyphs, TalkShortcut, TalkShoulder, skills};
 use super::icons::LiveIcons;
 use super::navigation::{art_handle, icon_art, kit_art, room_glyph, surface::surface};
 use super::{CALENDAR, MAP, Message, Navigation, Page, focus};
@@ -57,6 +57,7 @@ struct Slot {
     label: String,
     icon: Option<u32>,
     checked: bool,
+    mic: bool,
     art: Option<String>,
     look: ActionLook,
     touch_cast: Option<TouchCast>,
@@ -555,15 +556,36 @@ impl Dashboard {
             HudLayer::RightTrigger => 2,
             HudLayer::BothTriggers => 3,
             HudLayer::Friendly | HudLayer::Hostile | HudLayer::Shortcuts => {
-                self.actions = std::array::from_fn(|slot| {
-                    let Some(action) = actions[slot].filter(|action| action["k"] == "fixed") else {
-                        return Slot::default();
+                let mic = TalkShortcut::read(fields).and_then(|binding| {
+                    let (left, shoulders) = match binding.shoulder? {
+                        TalkShoulder::Left => (true, [true, false]),
+                        TalkShoulder::Right => (false, [false, true]),
                     };
+                    let target = if left != self.swap_targets {
+                        HudLayer::Friendly
+                    } else {
+                        HudLayer::Hostile
+                    };
+                    (live
+                        && layer == target
+                        && self.shoulders == shoulders
+                        && local.is_none_or(|pad| pad.triggers == TriggerLayer::Base))
+                    .then_some(binding.face.slot())
+                });
+                self.actions = std::array::from_fn(|slot| {
+                    let action = actions[slot].unwrap_or(&Value::Null);
                     let look = &state["F"][format!("{active}{}", slot + 1)];
-                    let enabled = look["e"]
-                        .as_u64()
-                        .map_or(action["e"] != false, |value| value != 0);
+                    let enabled = look["e"].as_u64().map_or_else(
+                        || action.is_object() && action["k"] != "" && action["e"] != false,
+                        |value| value != 0,
+                    );
                     if !enabled {
+                        return Slot {
+                            mic: mic == Some(slot),
+                            ..Slot::default()
+                        };
+                    }
+                    if action["k"] != "fixed" {
                         return Slot::default();
                     }
                     Slot {

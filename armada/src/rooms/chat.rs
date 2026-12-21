@@ -1,32 +1,24 @@
-use iced::widget::text_editor::{Action, Edit, TextEditor};
-
-use iced::widget::{Row, column, container, row, text};
-use iced::{Fill, Length, Task, clipboard};
+use iced::widget::text_editor::{Action, Edit};
+use iced::{Task, clipboard};
 use serde_json::Value;
 
 use super::typing::{self, Editor, Options, Pick};
-use crate::companion::focus::{button as press, button_with_id, confirm_button, press_button};
 use crate::input_controls::{
     InputControls,
-    book::chat::{Channel, MAX_BYTES as MAX_DRAFT_BYTES, validate as validate_draft},
+    book::chat::{Channel, MAX_BYTES as MAX_DRAFT_BYTES, is_command, validate_draft},
 };
 use crate::keyboard::{self, Board};
-use crate::localization::tr;
 use crate::platform::touch::TouchKey;
-use crate::skin::{self, MUTED, SERIF};
 use std::{collections::HashMap, time::SystemTime};
 mod tabs;
-mod talk;
+
 mod view;
 
+use crate::speech::Talk;
 use tabs::Tabs;
 pub(crate) use tabs::{Preferences, Tab};
-use talk::Talk;
 
-use super::{
-    Message as RoomMessage, Pane, Surface, action, clean, color, note, pane_scroll, rows, surface,
-    word,
-};
+use super::{Message as RoomMessage, clean, color, rows, word};
 
 const THOR_ANDROID_SP_TO_PX: f32 = 369.0 / 160.0;
 const CHAT_LINE_PX: f32 = 15.0 * THOR_ANDROID_SP_TO_PX;
@@ -34,6 +26,7 @@ const CHAT_DRAFT_PX: f32 = 16.0 * THOR_ANDROID_SP_TO_PX;
 const DRAFT_LINE_HEIGHT: f32 = 1.3;
 const DRAFT_PADDING_PX: f32 = 5.0;
 const DRAFT_HEIGHT_PX: f32 = 2.0 * (CHAT_DRAFT_PX * DRAFT_LINE_HEIGHT + DRAFT_PADDING_PX);
+const COPY_HINT: &str = "Copy the draft and paste it into chat in WoW.";
 pub(crate) const POD_TYPE_FOCUS: &str = "single-type";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -80,6 +73,20 @@ pub(crate) enum Menu {
     Filters,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TalkInput {
+    Pointer,
+    Keyboard,
+    Controller,
+}
+
+struct Speech {
+    target: Channel,
+    input: TalkInput,
+    talk: Talk,
+    preview: Editor,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum Message {
     Tab(Tab),
@@ -88,12 +95,13 @@ pub(crate) enum Message {
     Cursor(usize),
     Filter(String),
     Suggestion(Pick),
-    TalkDown(Channel),
-    TalkUp,
+    TalkDown(TalkInput, Channel),
+    TalkUp(TalkInput),
     CancelSpeech,
     Target(Menu, Channel),
     Send(SystemTime, Channel, String),
     Edit(Action),
+    CloseComposer,
     ToggleKeyboard,
     TogglePhrases,
     Key(keyboard::Message),
@@ -106,8 +114,14 @@ pub(crate) enum Message {
 enum InputBoard {
     #[default]
     Closed,
+    Editing,
     Keyboard(Board),
     Phrases,
+}
+
+struct Review {
+    target: Channel,
+    parked_board: InputBoard,
 }
 
 enum Submission {
@@ -122,8 +136,8 @@ pub(crate) struct State {
     tabs: Tabs,
     menu: Option<Menu>,
     cursor: usize,
-    talk: Option<(Channel, Talk)>,
-    review: Option<Channel>,
+    talk: Option<Speech>,
+    review: Option<Review>,
     copy_whisper: Option<String>,
     draft: Editor,
     parked: HashMap<Channel, Editor>,
@@ -138,9 +152,7 @@ pub(crate) struct State {
 impl State {
     pub(crate) fn whisper(&mut self, name: &str) {
         self.cancel_talk();
-        if self.review.take().is_some() {
-            self.restore();
-        }
+        self.finish_review();
         let prior = self.target();
         self.copy_whisper = Some(crate::world::chat::partner(name).unwrap_or_else(|| name.into()));
         self.change_draft(prior);
@@ -151,10 +163,8 @@ impl State {
     pub(super) fn leave(&mut self) {
         self.cancel_talk();
         self.dismiss_menu();
+        self.finish_review();
         self.board = InputBoard::Closed;
-        if self.review.take().is_some() {
-            self.restore();
-        }
         if let Some(name) = self.copy_whisper.take() {
             self.change_draft(Channel::Whisper(name));
             self.refresh_lines();
@@ -192,7 +202,8 @@ impl State {
 
     fn target(&self) -> Channel {
         self.review
-            .clone()
+            .as_ref()
+            .map(|review| review.target.clone())
             .or_else(|| self.copy_whisper.clone().map(Channel::Whisper))
             .unwrap_or_else(|| self.tabs.target())
     }
@@ -256,13 +267,13 @@ impl State {
         if self
             .talk
             .as_ref()
-            .is_some_and(|(target, _)| !self.tabs.can.allows(target))
+            .is_some_and(|speech| !self.tabs.can.allows(&speech.target))
         {
             self.cancel_talk();
         }
     }
 
-    pub(crate) fn sync(&mut self, controls: Option<&mut InputControls>) {
+    pub(crate) fn sync(&mut self, controls: Option<&mut InputControls>) -> Task<RoomMessage> {
         if let Some(result) = controls.and_then(InputControls::take_chat_result)
             && let Some(submission) = self.submission.take()
         {
@@ -273,9 +284,13 @@ impl State {
                         self.tabs.prefs.talk = channel.clone();
                     }
                     if matches!(submission, Submission::Transcript) {
-                        if self.review.as_ref() == Some(&channel) && self.draft.text() == body {
-                            self.review = None;
-                            self.restore();
+                        if self
+                            .review
+                            .as_ref()
+                            .is_some_and(|review| review.target == channel)
+                            && self.draft.text() == body
+                        {
+                            self.finish_review();
                         }
                     } else if self.review.is_none() && self.target() == channel {
                         if self.draft.text() == body {
@@ -294,33 +309,73 @@ impl State {
                 Err(reason) => self.status = reason,
             }
         }
-        if let Some((channel, talk)) = &mut self.talk {
-            match talk.poll() {
-                Ok(None) => return,
+        if let Some(speech) = &mut self.talk {
+            match speech.talk.poll() {
+                Ok(None) => {
+                    if let Some(words) = speech.talk.preview()
+                        && words != speech.preview.text()
+                    {
+                        speech.preview.set(words);
+                    }
+                    return Task::none();
+                }
                 Ok(Some(words)) => {
-                    let channel = channel.clone();
+                    let channel = speech.target.clone();
+                    self.talk = None;
                     self.heard(channel, words);
+                    return crate::companion::focus::set(view::REVIEW_EDIT_FOCUS);
                 }
                 Err(why) => self.status = why,
             }
             self.talk = None;
         }
+        Task::none()
     }
 
     fn heard(&mut self, target: Channel, words: String) {
         self.park(self.tabs.target());
-        self.review = Some(target);
+        self.review = Some(Review {
+            target,
+            parked_board: std::mem::take(&mut self.board),
+        });
         self.draft.set(&words);
-        self.status = "Review the transcript before sending.";
+        self.status = "";
     }
 
     pub(crate) fn mark_read(&mut self) {
         self.tabs.read();
     }
 
+    pub(crate) fn talk_down(&self, input: TalkInput) -> Message {
+        Message::TalkDown(input, self.tabs.prefs.talk.clone())
+    }
+
     pub(crate) fn cancel_talk(&mut self) -> bool {
         if self.talk.take().is_some() {
             self.status = "Recording cancelled.";
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn cancel_controller_talk(&mut self) {
+        if self
+            .talk
+            .as_ref()
+            .is_some_and(|speech| speech.input == TalkInput::Controller)
+        {
+            self.cancel_talk();
+        }
+    }
+
+    pub(crate) fn cancel_speech(&mut self) -> bool {
+        self.cancel_talk() || self.finish_review()
+    }
+
+    fn finish_review(&mut self) -> bool {
+        if let Some(review) = self.review.take() {
+            self.board = review.parked_board;
+            self.restore();
             return true;
         }
         false
@@ -334,11 +389,7 @@ impl State {
         if self.dismiss_menu() || !matches!(std::mem::take(&mut self.board), InputBoard::Closed) {
             return true;
         }
-        if self.review.take().is_some() {
-            self.restore();
-            return true;
-        }
-        false
+        self.finish_review()
     }
 
     pub(crate) fn update(
@@ -347,7 +398,7 @@ impl State {
         controls: Option<&mut InputControls>,
         options: Options,
     ) -> Task<RoomMessage> {
-        if self.talk.is_some() && !matches!(message, Message::TalkUp) {
+        if self.talk.is_some() && !matches!(message, Message::TalkUp(_) | Message::CancelSpeech) {
             return Task::none();
         }
         match message {
@@ -445,7 +496,7 @@ impl State {
                 self.draft.pick(pick, true);
                 self.status = "";
             }
-            Message::TalkDown(target) => {
+            Message::TalkDown(input, target) => {
                 if self.review.is_none()
                     && self.copy_whisper.is_none()
                     && self.menu.is_none()
@@ -454,27 +505,36 @@ impl State {
                 {
                     match Talk::start() {
                         Ok(talk) => {
-                            self.talk = Some((target, talk));
-                            self.status = "Release to transcribe.";
+                            self.talk = Some(Speech {
+                                target,
+                                input,
+                                talk,
+                                preview: Editor::default(),
+                            });
+                            self.status = "Release to review.";
                         }
                         Err(why) => self.status = why,
                     }
                 }
             }
-            Message::TalkUp => {
-                if let Some((_, talk)) = &mut self.talk {
-                    talk.release();
-                    self.status = "Transcribing locally…";
+            Message::TalkUp(input) => {
+                if let Some(speech) = &mut self.talk
+                    && speech.input == input
+                    && speech.talk.recording()
+                {
+                    speech.talk.release();
+                    self.status = "Refining draft…";
                 }
             }
             Message::CancelSpeech => {
-                if self.review.take().is_some() {
-                    self.restore();
+                if self.cancel_speech() {
+                    return crate::companion::focus::set(POD_TYPE_FOCUS);
                 }
             }
             Message::Send(capture, channel, body) => {
                 if self.menu.is_none()
                     && self.copy_whisper.is_none()
+                    && !is_command(&body)
                     && channel == self.target()
                     && body == self.draft.text()
                     && self.tabs.can.allows(&channel)
@@ -502,21 +562,46 @@ impl State {
                 self.status = "";
                 self.draft.apply(edit, options, &self.local);
             }
+            Message::CloseComposer => {
+                self.board = InputBoard::Closed;
+                self.status = "";
+                if let Some(name) = self.copy_whisper.take() {
+                    self.change_draft(Channel::Whisper(name));
+                    self.refresh_lines();
+                }
+                return crate::companion::focus::set(POD_TYPE_FOCUS);
+            }
             Message::ToggleKeyboard => {
                 self.board = if matches!(self.board, InputBoard::Keyboard(_)) {
-                    InputBoard::Closed
+                    InputBoard::Editing
                 } else {
                     InputBoard::Keyboard(Board::chat())
                 };
+                return crate::companion::focus::set(
+                    if matches!(self.board, InputBoard::Keyboard(_)) {
+                        "chat-keyboard-close"
+                    } else if self.review.is_some() {
+                        view::REVIEW_EDIT_FOCUS
+                    } else {
+                        POD_TYPE_FOCUS
+                    },
+                );
             }
             Message::TogglePhrases => {
                 self.board = if matches!(self.board, InputBoard::Phrases) {
-                    InputBoard::Closed
+                    InputBoard::Editing
                 } else {
                     InputBoard::Phrases
                 };
             }
-            Message::Key(keyboard::Message::Close) => self.board = InputBoard::Closed,
+            Message::Key(keyboard::Message::Close) => {
+                self.board = InputBoard::Editing;
+                return crate::companion::focus::set(if self.review.is_some() {
+                    view::REVIEW_EDIT_FOCUS
+                } else {
+                    POD_TYPE_FOCUS
+                });
+            }
             Message::Key(key) => {
                 if let InputBoard::Keyboard(board) = &mut self.board {
                     let edit = match board.key(key) {
@@ -558,225 +643,6 @@ impl State {
             }
         }
         Task::none()
-    }
-
-    pub(crate) fn keyboard_button(&self, layout: Layout) -> Pane<'static> {
-        let (label, size, id) = match layout {
-            Layout::Room => ("Keyboard", 16, None),
-            Layout::Pod => ("Type", 19, Some(POD_TYPE_FOCUS)),
-        };
-        button_with_id(
-            action(
-                text(tr(label)).size(size).center(),
-                matches!(self.board, InputBoard::Keyboard(_)),
-            ),
-            RoomMessage::Chat(Message::ToggleKeyboard),
-            id,
-        )
-    }
-
-    pub(crate) fn voice_controls(&self) -> Option<Pane<'static>> {
-        (self.copy_whisper.is_none()).then(|| {
-            if self.review.is_some() {
-                press(
-                    action(text(tr("Cancel")).size(16).center(), false),
-                    RoomMessage::Chat(Message::CancelSpeech),
-                )
-            } else {
-                let target = self
-                    .talk
-                    .as_ref()
-                    .map_or(&self.tabs.prefs.talk, |(target, _)| target);
-                let recording = self.talk.as_ref().is_some_and(|(_, talk)| talk.recording());
-                row![
-                    press_button(
-                        action(
-                            text(tr(if recording {
-                                "Listening"
-                            } else {
-                                "Hold to Talk"
-                            }))
-                            .size(15),
-                            recording
-                        ),
-                        RoomMessage::Chat(Message::TalkDown(target.clone())),
-                        RoomMessage::Chat(Message::TalkUp),
-                    ),
-                    press(
-                        action(
-                            text(format!("{}  ▴", view::shorten(&target.caption(), 18)))
-                                .shaping(text::Shaping::Advanced)
-                                .color(target.tint())
-                                .size(15),
-                            false
-                        ),
-                        RoomMessage::Chat(Message::Menu(Menu::Talk))
-                    ),
-                ]
-                .spacing(4)
-                .into()
-            }
-        })
-    }
-
-    pub(crate) fn view<'a>(
-        &'a self,
-        width: f32,
-        ui_scale: f32,
-        controls: Option<&InputControls>,
-        options: Options,
-        layout: Layout,
-    ) -> Pane<'a> {
-        let draft = self.draft.text();
-        let error = (!draft.is_empty())
-            .then(|| validate_draft(&draft).err())
-            .flatten();
-        let can_copy = !draft.trim().is_empty() && error.is_none();
-        let copy = action(text(tr("Copy draft")).size(16).center(), false);
-        let copy: Pane<'_> = if can_copy {
-            press(copy, RoomMessage::Chat(Message::Copy))
-        } else {
-            copy.into()
-        };
-        let capture = controls.and_then(InputControls::chat_capture);
-        let hint = self
-            .copy_whisper
-            .as_ref()
-            .map(|name| format!("Paste the draft into a whisper to {name} in WoW."));
-        let status = if !self.status.is_empty() {
-            self.status
-        } else if let Some(hint) = &hint {
-            hint
-        } else if !self.tabs.can.allows(&self.target()) {
-            "This chat is no longer available."
-        } else if controls.is_none() {
-            "Copy the draft and paste it into chat in WoW."
-        } else if capture.is_none() {
-            "Waiting for WoW chat…"
-        } else {
-            "Choose Send to post this message in WoW."
-        };
-        let send = controls.filter(|_| self.copy_whisper.is_none()).map(|_| {
-            let button = action(text(tr("Send")).size(16).center(), true);
-            if let Some(capture) = capture
-                .filter(|_| can_copy && self.talk.is_none() && self.tabs.can.allows(&self.target()))
-            {
-                confirm_button(
-                    button,
-                    RoomMessage::Chat(Message::Send(capture, self.target(), draft.clone())),
-                )
-            } else {
-                button.into()
-            }
-        });
-        let control = |label: &'static str, selected, message| {
-            press(
-                action(text(tr(label)).size(16).center(), selected),
-                RoomMessage::Chat(message),
-            )
-        };
-        let tools = row![]
-            .push_maybe((layout == Layout::Room).then(|| self.keyboard_button(layout)))
-            .push(control(
-                "Quick chat",
-                matches!(self.board, InputBoard::Phrases),
-                Message::TogglePhrases,
-            ))
-            .push(control("Clear", false, Message::Clear))
-            .push(
-                text(format!(
-                    "{} / {MAX_DRAFT_BYTES} {}",
-                    draft.len(),
-                    tr("bytes")
-                ))
-                .color(MUTED)
-                .size(14)
-                .width(Fill),
-            )
-            .push(copy)
-            .push_maybe(send)
-            .align_y(iced::Alignment::Center)
-            .spacing(7);
-        let board = match &self.board {
-            InputBoard::Closed => None,
-            InputBoard::Keyboard(board) => Some(board.view(
-                "Chat keyboard",
-                "",
-                keyboard::Layout::Chat,
-                |key| RoomMessage::Chat(Message::Key(key)),
-            )),
-            InputBoard::Phrases => Some(
-                column(PRESETS.chunks(4).map(|phrases| {
-                    row(phrases.iter().map(|&phrase| {
-                        press(
-                            action(text(phrase).size(16).center().width(Fill), false)
-                                .width(Fill)
-                                .height(38),
-                            RoomMessage::Chat(Message::Phrase(phrase)),
-                        )
-                    }))
-                    .spacing(5)
-                    .into()
-                }))
-                .spacing(5)
-                .into(),
-            ),
-        };
-        let compact = matches!(self.board, InputBoard::Keyboard(_));
-        let height = if compact {
-            DRAFT_HEIGHT_PX / 2.0 + DRAFT_PADDING_PX
-        } else {
-            DRAFT_HEIGHT_PX
-        };
-        column![
-            self.feed(CHAT_LINE_PX / ui_scale, width),
-            container(
-                column![
-                    row![
-                        self.chip(),
-                        TextEditor::new(&self.draft.content)
-                            .placeholder(tr("Write a chat draft"))
-                            .font(skin::body_font())
-                            .size(CHAT_DRAFT_PX / ui_scale)
-                            .line_height(DRAFT_LINE_HEIGHT)
-                            .padding(DRAFT_PADDING_PX / ui_scale)
-                            .height(height / ui_scale)
-                            .on_action(|edit| RoomMessage::Chat(Message::Edit(edit)))
-                    ]
-                    .spacing(7)
-                    .align_y(iced::Alignment::Center),
-                    tools,
-                    Row::new()
-                        .push_maybe(
-                            (layout == Layout::Room)
-                                .then(|| self.voice_controls())
-                                .flatten()
-                        )
-                        .push(
-                            text(tr(error.unwrap_or(status)).to_owned())
-                                .size(15)
-                                .color(MUTED)
-                                .width(Fill)
-                        )
-                        .align_y(iced::Alignment::Center)
-                        .spacing(7),
-                ]
-                .push_maybe(
-                    self.draft
-                        .strip(options, &[], &self.local, |pick| RoomMessage::Chat(
-                            Message::Suggestion(pick)
-                        ))
-                )
-                .push_maybe(board)
-                .spacing(7),
-            )
-            .padding(10)
-            .style(skin::panel),
-        ]
-        .spacing(7)
-        .width(Fill)
-        .height(Fill)
-        .into()
     }
 }
 
@@ -1020,6 +886,71 @@ mod tests {
         assert!(chat.copy_whisper.is_none());
         assert_eq!(chat.target(), recipient);
         assert_eq!(chat.draft.text(), "One moment");
+    }
+
+    #[test]
+    fn a_spoken_command_can_be_edited_and_copied_without_losing_the_previous_draft() {
+        use iced::futures::{StreamExt, executor::block_on};
+        use iced_runtime::{Action::Clipboard, clipboard::Action::Write, task::into_stream};
+
+        let mut chat = State::default();
+        chat.draft.set("Ready");
+        chat.heard(Channel::Say, "/invite B".into());
+        act(&mut chat, Message::Edit(Action::Edit(Edit::Insert('o'))));
+        let mut copy = into_stream(chat.update(Message::Copy, None, Options::default())).unwrap();
+        assert!(matches!(
+            block_on(copy.next()),
+            Some(Clipboard(Write { contents, .. })) if contents == "/invite Bo"
+        ));
+        act(&mut chat, Message::CancelSpeech);
+        assert_eq!(chat.draft.text(), "Ready");
+    }
+
+    #[test]
+    fn leaving_voice_review_restores_the_open_typed_draft_and_keyboard() {
+        let mut chat = State::default();
+        act(&mut chat, Message::ToggleKeyboard);
+        act(&mut chat, Message::Key(keyboard::Message::Character('A')));
+        chat.heard(Channel::Whisper("Scout-Hills".into()), "Checking in".into());
+        act(&mut chat, Message::ToggleKeyboard);
+        act(&mut chat, Message::Key(keyboard::Message::Character('!')));
+        assert_eq!(chat.draft.text(), "Checking in!");
+        assert_eq!(chat.target(), Channel::Whisper("Scout-Hills".into()));
+
+        act(&mut chat, Message::CancelSpeech);
+        act(&mut chat, Message::Key(keyboard::Message::Character('B')));
+        assert_eq!(chat.target(), Channel::Say);
+        assert_eq!(chat.draft.text(), "AB");
+    }
+
+    #[test]
+    fn closing_the_typed_composer_preserves_the_whisper_draft() {
+        let mut chat = State::default();
+        act(&mut chat, Message::Phrase("Ready"));
+        chat.whisper("Scout-Hills");
+        act(&mut chat, Message::Phrase("One moment"));
+        act(&mut chat, Message::CloseComposer);
+        assert_eq!(chat.target(), Channel::Say);
+        assert_eq!(chat.draft.text(), "Ready");
+
+        chat.whisper("Scout-Hills");
+        assert_eq!(chat.draft.text(), "One moment");
+    }
+
+    #[test]
+    fn copying_commands_requires_one_plain_line_of_at_most_255_bytes() {
+        use iced_runtime::task::into_stream;
+
+        let mut chat = State::default();
+        let mut copy = |text: &str| {
+            chat.draft.set(text);
+            into_stream(chat.update(Message::Copy, None, Options::default())).is_some()
+        };
+        assert!(copy(&format!("/{}", "é".repeat(127))));
+        assert!(copy("  /2 Hi!"));
+        assert!(!copy(&format!("/a{}", "é".repeat(127))));
+        assert!(!copy("/wave\n/dance"));
+        assert!(!copy("/say |cffff0000red"));
     }
 
     #[test]

@@ -5,8 +5,8 @@ use iced::{Alignment, Color, Element, Fill, Font, Rectangle};
 
 use super::crossbar::{GOLD, IVORY};
 use super::{
-    Action, AppUpdate, Launcher, Layout, Message, Overlay, PANEL_SCROLL, PROTON_VERSION, Page,
-    Region, focus_bounds, settings, styled_body_text,
+    Action, AppUpdate, Command, Launcher, Layout, Message, Overlay, PANEL_SCROLL, PROTON_VERSION,
+    Page, Phase, Region, focus_bounds, settings, styled_body_text, voice,
 };
 use crate::companion::paint;
 use crate::localization::tr;
@@ -41,7 +41,7 @@ impl<'a> Entry<'a> {
         }
     }
 
-    fn with_value(mut self, value: impl Into<Cow<'a, str>>) -> Self {
+    pub(super) fn with_value(mut self, value: impl Into<Cow<'a, str>>) -> Self {
         self.value = Value::Text(value.into());
         self
     }
@@ -64,11 +64,17 @@ fn row<'a>(entry: Entry<'a>, focus: Option<Action>, layout: Layout) -> Element<'
     } else {
         Space::with_width(0).into()
     };
-    let size = match (focused, entry.action) {
-        (true, Action::ProtonChoice(Some(_))) => 21,
-        (false, Action::ProtonChoice(Some(_))) => 17,
-        (true, _) => 23,
-        (false, _) => 19,
+    let compact = matches!(
+        entry.action,
+        Action::ProtonChoice(Some(_))
+            | Action::SelectSpeechLanguage(_)
+            | Action::DownloadSpeechModel(_)
+    );
+    let size = match (focused, compact) {
+        (true, true) => 21,
+        (false, true) => 17,
+        (true, false) => 23,
+        (false, false) => 19,
     };
     let label = if matches!(entry.value, Value::Current) {
         format!("{}  ({})", entry.label, tr("Current")).into()
@@ -186,8 +192,11 @@ pub(super) fn scrollable_list(launcher: &Launcher, layout: Layout) -> Element<'_
             style
         });
     if launcher.category().is_none() {
-        // Reserve one row above the cursor and room for three choices below it.
-        let height = layout.px(FOCUS_HEIGHT) + 4 * layout.px(ROW_HEIGHT);
+        let rows = match launcher.focused_action() {
+            Some(Action::SelectSpeechLanguage(_)) => 3,
+            _ => 4,
+        };
+        let height = layout.px(FOCUS_HEIGHT) + rows * layout.px(ROW_HEIGHT);
         container(list).max_height(height).into()
     } else {
         list.into()
@@ -237,15 +246,22 @@ pub(super) fn entries(launcher: &Launcher) -> Vec<Entry<'_>> {
     let actions: &[Action] = match &launcher.page {
         Page::Settings(page) => return settings::rows(launcher, page),
         Page::Addons(manager) => {
+            if let Phase::Voice(page) = manager.phase {
+                return voice::rows(page, &launcher.speech_download);
+            }
             return manager
                 .controls()
                 .into_iter()
                 .map(|control| Entry {
                     label: control.label.into(),
                     action: Action::Addon(control.input),
-                    value: control
-                        .value
-                        .map_or(Value::None, |value| Value::Text(value.into())),
+                    value: if control.input.command == Command::OpenVoice {
+                        voice::value(&launcher.speech_download)
+                    } else {
+                        control
+                            .value
+                            .map_or(Value::None, |value| Value::Text(value.into()))
+                    },
                     enabled: true,
                 })
                 .collect();
@@ -368,6 +384,10 @@ fn command(launcher: &Launcher, action: Action, enabled: bool) -> Entry<'static>
         Action::Edit(_)
         | Action::Graphics
         | Action::Experimental
+        | Action::SpokenLanguage
+        | Action::SelectSpeechLanguage(_)
+        | Action::DownloadSpeechModel(_)
+        | Action::SetVoiceEnabled(_)
         | Action::Pick(_)
         | Action::Enhancements(_)
         | Action::AddonAutoUpdate(_)

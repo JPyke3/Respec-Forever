@@ -16,15 +16,16 @@ pub(in crate::input_controls) fn command_row(
     }
 }
 
-pub(crate) fn validate(text: &str) -> Result<(), &'static str> {
+pub(crate) fn is_command(text: &str) -> bool {
+    text.trim_start().starts_with(['/', '／'])
+}
+
+pub(crate) fn validate_draft(text: &str) -> Result<(), &'static str> {
     if text.trim().is_empty() {
         return Err("Write a message first.");
     }
     if text.len() > MAX_BYTES {
         return Err("WoW chat accepts up to 255 UTF-8 bytes.");
-    }
-    if text.trim_start().starts_with('/') {
-        return Err("Enter slash commands in WoW.");
     }
     if text.contains('|')
         || text
@@ -335,7 +336,10 @@ impl InputControls {
         body: String,
         now: Clock,
     ) -> Result<(), &'static str> {
-        validate(&body)?;
+        validate_draft(&body)?;
+        if is_command(&body) {
+            return Err("Enter slash commands in WoW.");
+        }
         let chat = &self.state.book.chat;
         let (_, can) = chat.session.as_ref().ok_or("Waiting for WoW chat…")?;
         if !can.allows(&channel)

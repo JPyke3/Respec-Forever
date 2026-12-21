@@ -12,6 +12,7 @@ use crate::dependencies::{
 };
 use crate::launch::{Game, OptionalAddon, Settings};
 use crate::localization::tr;
+use crate::speech::Language;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Item {
@@ -33,6 +34,7 @@ impl Item {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Command {
     Open(Item),
+    OpenVoice,
     PickZip,
     Install,
     SkipLaunchInstall,
@@ -73,9 +75,17 @@ pub(super) enum Event {
     Notices(Result<Vec<(&'static Package, Release)>, String>),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum VoicePage {
+    Options,
+    Languages,
+    ConfirmDownload(Language),
+}
+
 pub(super) enum Phase {
     Browse,
     Detail(Item),
+    Voice(VoicePage),
     Picking,
     Inspecting,
     Review(Arc<Review>),
@@ -217,6 +227,10 @@ impl Manager {
         self.preferred = preferred;
     }
 
+    pub(super) fn show_voice(&mut self, page: VoicePage) {
+        self.change_phase(Phase::Voice(page), None);
+    }
+
     pub(super) fn preferred(&self) -> Option<Input> {
         let controls = self.controls();
         controls
@@ -259,6 +273,7 @@ impl Manager {
                             (0..PACKAGES.len())
                                 .map(|index| self.item_control(Item::Catalog(index))),
                         );
+                        controls.push(control(Command::OpenVoice, "Respec Voice"));
                     }
                     controls.push(control(Command::PickZip, "Import ZIPs…"));
                     controls.extend(
@@ -362,7 +377,7 @@ impl Manager {
     pub(super) fn back_shortcut(&self) -> Option<(Input, &'static str)> {
         let (command, label) = match &self.phase {
             Phase::Browse => (Command::Exit, "Back"),
-            Phase::Detail(_) => (Command::Back, "Back"),
+            Phase::Detail(_) | Phase::Voice(_) => (Command::Back, "Back"),
             Phase::Review(_) => (Command::CancelImport, "Cancel"),
             Phase::ConfirmRemoval(_) => (Command::KeepAddon, "Keep it"),
             Phase::Working {
@@ -505,6 +520,10 @@ impl Manager {
             return Task::none();
         }
         match (&self.phase, command) {
+            (Phase::Browse, Command::OpenVoice) => {
+                self.show_voice(VoicePage::Options);
+                Task::none()
+            }
             (_, Command::Open(item)) => {
                 self.feedback = None;
                 self.change_phase(Phase::Detail(item), None);
@@ -621,6 +640,18 @@ impl Manager {
             }
             (Phase::Detail(item), Command::Back) => {
                 self.change_phase(Phase::Browse, Some(Command::Open(*item)));
+                Task::none()
+            }
+            (Phase::Voice(VoicePage::ConfirmDownload(_)), Command::Back) => {
+                self.show_voice(VoicePage::Languages);
+                Task::none()
+            }
+            (Phase::Voice(VoicePage::Languages), Command::Back) => {
+                self.show_voice(VoicePage::Options);
+                Task::none()
+            }
+            (Phase::Voice(VoicePage::Options), Command::Back) => {
+                self.change_phase(Phase::Browse, Some(Command::OpenVoice));
                 Task::none()
             }
             (Phase::Review(_), Command::CancelImport) => {

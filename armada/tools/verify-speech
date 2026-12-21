@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+session=.agents/skills/verify-armada/scripts/session
+export ARMADA_BINARY=${ARMADA_BINARY:-/build/release/respec}
+export ICED_BACKEND=tiny-skia XDG_STATE_HOME=${XDG_STATE_HOME:-$PWD/dist/verification}
+unset DSF_WHISPER_MODEL
+if [[ $# == 1 ]]; then
+    export SPEECH_SAMPLE
+    SPEECH_SAMPLE=$(realpath "$1")
+    fixture=$(mktemp -d)
+    trap 'rm -rf "$fixture"' EXIT
+    export PATH="$fixture:$PATH" SPEECH_FIXTURE="$fixture"
+    cat > "$fixture/pw-record" <<'PY'
+#!/usr/bin/python3
+import os, signal, sys, time
+signal.signal(signal.SIGINT, lambda *_: sys.exit(0))
+with open(os.environ["SPEECH_SAMPLE"], "rb") as clip, open(sys.argv[-1], "wb") as recording:
+    recording.write(clip.read(32044))
+    recording.flush()
+    time.sleep(2.5)
+    recording.write(clip.read())
+    recording.flush()
+    signal.pause()
+PY
+    chmod +x "$fixture/pw-record"
+    "$session" launcher-forever "$0" run launcher
+    "$session" companion "$0" run chat
+    exit
+fi
+[[ ${1:-} == run && -n ${SPEECH_FIXTURE:-} ]] || {
+    echo "Usage: $0 SAMPLE-16KHZ-MONO.wav" >&2
+    exit 2
+}
+armada-ui doctor
+xdotool windowfocus "$(armada-ui window)"
+model="$XDG_DATA_HOME/ds-forever-armada/speech/ggml-base.en-q5_1.bin"
+capture() {
+    sleep 2
+    armada-ui snapshot "$1"
+}
+if [[ $2 == launcher ]]; then
+    sleep 5
+    xdotool key --delay 250 Left
+    capture settings
+    xdotool key --delay 300 Escape Right Up Up
+    capture addons
+    xdotool key Return
+    capture voice
+    xdotool key Return
+    capture languages
+    xdotool key Return
+    capture download
+    xdotool key Return
+    capture downloading
+    for i in {1..120}; do
+        [[ -f $model ]] && break
+        sleep 1
+    done
+    capture installed
+    sha256sum "$model"
+    grep -qx 'on en' "$(dirname "$model")/settings"
+    cp "$model" "$SPEECH_FIXTURE/model"
+else
+    mkdir -p "$(dirname "$model")"
+    cp "$SPEECH_FIXTURE/model" "$model"
+    log="$ARMADA_GAME_FLAVOR/Logs/General.log"
+    cp .agents/skills/verify-armada/fixtures/world.log "$log"
+    seq=$(tail -n1 "$log" | cut -d'|' -f2)
+    report() {
+        seq=$((seq + 1))
+        printf '[N][Lua] WCB1|%d|1/1|{"type":"full","actionbar":%s}\n' "$seq" "$1" >> "$log"
+    }
+    armada-ui resize 1240 1080
+    capture home
+    report '{"activeLayer":"fr","hud":{"ok":true,"hidden":true,"L":{"n":[{"p":5,"k":"fixed","fx":"interact"}],"fr":[{"p":1,"k":"fixed","i":"atlas:gamepad-targeting-left"},{"p":5,"k":"","e":false},{"p":8,"k":"fixed"}]}},"hudS":{"bu":1,"voice":{"face":"PAD3","shoulder":"PADLSHOULDER"}}}'
+    capture microphone
+    report '{"activeLayer":"n"}'
+    sleep 3
+    xdotool key alt+Left
+    capture chat
+    # By name, xdotool can also hold Alt on Fedora's XKB layout.
+    f5=F5
+    if command -v xmodmap >/dev/null; then
+        f5=$(xmodmap -pke | awk '$4 == "F5" && !found {print $2; found=1}')
+    fi
+    xdotool keydown "${f5:-F5}"
+    sleep .25
+    armada-ui snapshot listening
+    capture live-start
+    capture live-preview
+    xdotool keyup "${f5:-F5}"
+    sleep .25
+    armada-ui snapshot transcribing
+    sleep 3
+    capture review
+    xdotool key Escape
+    capture cancelled
+    armada-ui resize 760 662
+    report '{"hudS":{"bu":1,"voice":{"face":"PAD4","shoulder":"PADRSHOULDER"}}}'
+    capture remapped
+    report '{"hudS":{"bu":1}}'
+    capture shortcut-off
+fi

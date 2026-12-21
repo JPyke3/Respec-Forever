@@ -89,6 +89,37 @@ static Request request(void) {
     return r;
 }
 
+static void test_open_chat_slash(void) {
+    Request r = request();
+    KeyRequest k = { .published = r.published, .deadline = r.deadline, .tag = KEYBOARD_TAG,
+                     .kind = 2 };
+    memcpy(k.path, game, sizeof(game));
+    assert(key(&k) == 0 && sent_count == 0);
+    k.kind = 3;
+    assert(key(&k) == 0 && sent_count == 2);
+    assert(sent[0].msg == 0x0100 && sent[0].state == 0xbf && sent[0].point == 0x00350001);
+    assert(sent[1].msg == 0x0101 && sent[1].state == 0xbf && sent[1].point == 0xc0350001);
+
+    request(); now = k.deadline;
+    assert(key(&k) == 2 && sent_count == 0);
+    request(); have_duplicate = 1;
+    assert(key(&k) == 3 && sent_count == 0);
+    request(); birth = k.published + 1;
+    assert(key(&k) == 3 && sent_count == 0);
+    request(); k.path[3] = 'x';
+    assert(key(&k) == 3 && sent_count == 0);
+    memcpy(k.path, game, sizeof(game));
+    const Dword keys[] = {8, 13, '/', 0xbf};
+    for (unsigned i = 0; i < sizeof(keys) / sizeof(*keys); ++i) {
+        k.value = keys[i];
+        assert(key(&k) == 2 && sent_count == 0);
+    }
+    k.kind = 1; k.value = 0xbf;
+    assert(key(&k) == 2 && sent_count == 0);
+    k.kind = 2;
+    assert(key(&k) == 2 && sent_count == 0);
+}
+
 static void test_pointer(void) {
     Request r = request();
     PointerRequest p = { .published = r.published, .deadline = r.deadline,
@@ -159,6 +190,7 @@ static void test_sequence(void) {
 
 int main(void) {
     test_sequence();
+    test_open_chat_slash();
     Request r = request();
     assert(click(&r) == 0 && sent_count == 3);
     assert(sent[0].msg == 0x200 && sent[1].msg == 0x201 && sent[2].msg == 0x202);

@@ -12,6 +12,7 @@ pub(crate) mod interact;
 mod log_padding;
 pub(crate) mod npc;
 pub(crate) mod social;
+pub(crate) mod voice;
 use serde_json::{Map, Value};
 
 pub(crate) use log_padding::open_session_log;

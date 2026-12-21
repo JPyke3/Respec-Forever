@@ -83,10 +83,30 @@ pub(super) fn prepare(
     preferences: LaunchPreferences,
     options: Option<Options>,
 ) -> io::Result<()> {
+    prepare_addons(
+        assets,
+        game,
+        region,
+        region_selected,
+        preferences,
+        options,
+        game.product == "wowf" && crate::speech::model().is_ok(),
+    )
+}
+
+pub(super) fn prepare_addons(
+    assets: &Path,
+    game: &Game,
+    region: &str,
+    region_selected: bool,
+    preferences: LaunchPreferences,
+    options: Option<Options>,
+    voice: bool,
+) -> io::Result<()> {
     let enhancements = options.is_some();
     let region = Region::parse(region).map_err(invalid)?;
     let manifest = bundled_manifest(assets)?;
-    let managed = manifest
+    let mut managed: BTreeSet<String> = manifest
         .keys()
         .filter(|relative| {
             relative
@@ -95,7 +115,7 @@ pub(super) fn prepare(
         })
         .map(|relative| relative.iter().next().unwrap().to_str().unwrap().to_owned())
         .collect();
-    let files = if let Some(options) = options {
+    let mut files = if let Some(options) = options {
         let mut files = bundled_files(assets, manifest)?;
         if let Some((_, data)) = files
             .iter_mut()
@@ -120,7 +140,7 @@ pub(super) fn prepare(
         game,
         region,
         region_selected,
-        enhancements,
+        enhancements || voice,
         preferences.game_resolution.is_none() && saved_resolution.is_none(),
     );
     if game.product == "wowf" && china_portal(&updated) {
@@ -160,6 +180,40 @@ pub(super) fn prepare(
         },
     )?;
 
+    if !enhancements {
+        managed.clear();
+    }
+    let name = "RespecVoice";
+    let folder = game.flavor().join(ADDONS).join(name);
+    let existing = folder.try_exists()?;
+    let owned = !existing || crate::dependencies::validate_bundled_folder(&folder, name).is_ok();
+    if voice && !owned {
+        return Err(invalid(
+            "An unrelated RespecVoice folder already exists in Interface/AddOns.",
+        ));
+    }
+    if voice || (existing && owned) {
+        let names = BTreeSet::from([name.to_owned()]);
+        if voice {
+            let files = files.get_or_insert_with(Vec::new);
+            for file in [
+                "RespecVoice.toc",
+                "Controller.lua",
+                "Voice.lua",
+                "Bindings.xml",
+            ] {
+                let relative = Path::new(name).join(file);
+                let bytes = fs::read(assets.join(&relative))?;
+                files.push((relative, bytes));
+            }
+            files.push((
+                Path::new(name).join("respec.tga"),
+                fs::read(assets.join("addons/WowCompanion/Media/respec.tga"))?,
+            ));
+            managed.extend(names.iter().cloned());
+        }
+        crate::dependencies::reconcile_launch_addons(game.flavor(), &names, voice)?;
+    }
     if let Some(files) = files {
         for (relative, wanted) in files {
             let path = Path::new(ADDONS).join(relative);

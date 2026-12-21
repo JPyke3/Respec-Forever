@@ -155,6 +155,38 @@ WC.pad = { op = function(row, _, handler) if row == "pnav" then pnav = handler e
 dofile(addon .. "WowCompanion/Map.lua")
 WC.pad = nil
 dofile(addon .. "WowCompanionQuests/Quests.lua")
+if not fixture then
+    local holder, spec
+    WC.capture = {
+        version = 25,
+        take = function(id, input) holder, spec = id, input; return true end,
+        release = function() holder = nil; return true end,
+        state = function() return {holder = holder} end,
+    }
+    assert(WC.questGuests.hold("chat") and holder == "pad:chat")
+    local both, n = {}, 0
+    for _, key in ipairs(spec.both) do both[key] = true end
+    local function edge(key, down)
+        assert(both[key], key)
+        spec.press(key, down)
+        n = n + 1
+        local event = last.guestpad
+        assert(event.id == "chat" and event.k == key and event.down == down and event.n == n)
+        assert(holder == "pad:chat")
+    end
+    for _, pair in ipairs({{"PADLSHOULDER", "PAD3"}, {"PADRSHOULDER", "PAD2"}, {"PAD4", "PAD1"}}) do
+        edge(pair[1], true)
+        edge(pair[2], true)
+        edge(pair[1], false)
+        edge(pair[2], false)
+    end
+    spec.press("PADDUP")
+    assert(last.guestpad.k == "PADDUP" and last.guestpad.down == nil and last.guestpad.n == n + 1)
+    assert(WC.questGuests.free("chat"))
+    assert(WC.questGuests.hold("map") and spec.both == nil)
+    assert(WC.questGuests.free("map"))
+    WC.capture = nil
+end
 WC.send(WC.encode({type="hello"}))
 WC.send(WC.encode({type="full",player={name="Proofrunner",level=22,class="Priest"},
     map={mapID=47, zone="Duskwood", subzone="Raven Hill", x=0.25, y=0.60, rect={c=0,t=1000,b=0,l=1000,r=0},

@@ -388,11 +388,15 @@ pub(super) fn setup(
     let runtime =
         launch::runtime_at(&paths.home, &paths.settings()).map_err(SetupError::Runtime)?;
     let preferences = if request.play {
-        progress(if preparation.enhancements {
-            "Installing the Respec add-ons…"
-        } else {
-            "Preparing the game without Respec add-ons…"
-        });
+        progress(
+            if preparation.enhancements
+                || (game.product == "wowf" && crate::speech::model().is_ok())
+            {
+                "Installing the Respec add-ons…"
+            } else {
+                "Preparing the game without Respec add-ons…"
+            },
+        );
         let preferences = launch::prepare_for_launch(
             &paths.assets.join("assets"),
             &game,
@@ -597,6 +601,14 @@ fn play_game(
         launch::wait_for_game_window(&mut game_process, game, &prefix)
     };
     let running = matches!(game_process.try_wait(), Ok(None));
+    let _voice = if game_open && running && game.product == "wowf" && crate::speech::model().is_ok()
+    {
+        crate::world::voice::start(game.flavor(), &prefix, paths.assets.join("touch/post.exe"))
+            .inspect_err(|why| eprintln!("Could not start Respec Voice: {why}"))
+            .ok()
+    } else {
+        None
+    };
     let mut companion = if game_open && running {
         let child = if enhancements {
             launch::launch_session_companion(

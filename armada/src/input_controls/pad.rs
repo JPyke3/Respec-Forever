@@ -69,6 +69,8 @@ pub(crate) enum PadEvent {
     Released,
     OpenerUp,
     Press(PadPress),
+    ChatEdge(PadPress, bool),
+    ChatInterrupted,
     Repeat(PadButton),
     Shortcut(WheelShortcut),
     Aim(Sector),
@@ -123,6 +125,17 @@ pub(crate) enum PadPress {
 }
 
 impl PadPress {
+    pub(super) fn chat_edge(self) -> bool {
+        matches!(
+            self,
+            Self::PageLeft
+                | Self::PageRight
+                | Self::FaceLeft
+                | Self::FaceTop
+                | Self::Navigate(PadButton::Accept | PadButton::Back)
+        )
+    }
+
     pub(super) fn parse(key: &str) -> Option<Self> {
         Some(match key {
             "PAD1" => PadPress::Navigate(PadButton::Accept),
@@ -148,6 +161,7 @@ impl PadPress {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PadPhase {
     Room,
+    Chat,
     Tool,
     Wheel,
 }
@@ -167,7 +181,7 @@ impl PadTap {
             Self::Renew => RENEW,
             Self::Release => RELEASE,
             Self::Close => CLOSE,
-            Self::Phase(PadPhase::Room) => ROOM,
+            Self::Phase(PadPhase::Room | PadPhase::Chat) => ROOM,
             Self::Phase(PadPhase::Tool) => TOOL,
             Self::Phase(PadPhase::Wheel) => WHEEL,
             Self::Action(action) => action.column(),
@@ -360,11 +374,16 @@ impl PadRelay {
     pub(super) fn next_tap(&mut self, renew: bool, now: Instant) -> Option<PadTap> {
         if let Some((tap, deadline)) = self.intent.take() {
             if now >= deadline {
-                if matches!(tap, PadTap::Phase(PadPhase::Room | PadPhase::Tool)) {
+                if matches!(
+                    tap,
+                    PadTap::Phase(PadPhase::Room | PadPhase::Chat | PadPhase::Tool)
+                ) {
                     self.request_release(now);
                 }
-            } else if matches!(tap, PadTap::Phase(PadPhase::Room | PadPhase::Wheel))
-                && (!self.renewed || self.releasing(now))
+            } else if matches!(
+                tap,
+                PadTap::Phase(PadPhase::Room | PadPhase::Chat | PadPhase::Wheel)
+            ) && (!self.renewed || self.releasing(now))
             {
                 self.intent = Some((tap, deadline));
             } else {

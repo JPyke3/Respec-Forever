@@ -60,6 +60,9 @@ impl NativePad {
         now: Instant,
     ) -> Option<PadEvent> {
         if self.phase != phase {
+            if self.phase == Some(PadPhase::Chat) {
+                self.discard_chat_releases();
+            }
             self.phase = phase;
             self.dpad = None;
             self.sticks.aim = None;
@@ -189,6 +192,17 @@ impl NativePad {
         self.lift(press)
     }
 
+    fn discard_chat_releases(&mut self) {
+        self.held.retain(|_, press| {
+            !matches!(
+                press,
+                PadPress::Navigate(PadButton::Accept | PadButton::Back)
+            )
+        });
+        self.events
+            .retain(|event| !matches!(event, PadEvent::ChatEdge(..)));
+    }
+
     fn release(&mut self) -> Option<PadEvent> {
         self.session = Session::Released;
         self.dpad = None;
@@ -200,6 +214,9 @@ impl NativePad {
         use PadPress::*;
         let wheel = self.phase == Some(PadPhase::Wheel);
         match press {
+            _ if self.phase == Some(PadPhase::Chat) && press.chat_edge() => {
+                Some(PadEvent::ChatEdge(press, true))
+            }
             Select => self.release(),
             Start if wheel => self.release(),
             Navigate(Accept | Back) => None,
@@ -220,6 +237,9 @@ impl NativePad {
     fn lift(&mut self, press: PadPress) -> Option<PadEvent> {
         use PadButton::{Accept, Back, Down, Left, Right, Up};
         match press {
+            _ if self.phase == Some(PadPhase::Chat) && press.chat_edge() => {
+                Some(PadEvent::ChatEdge(press, false))
+            }
             PadPress::Start if self.session == Session::Opening => {
                 self.session = Session::Active;
                 Some(PadEvent::OpenerUp)
@@ -510,6 +530,33 @@ mod tests {
         assert_eq!(pad.pad.modifiers().shoulders, [true, false]);
         assert_eq!(pad.key(Key::BTN_TL, 0), None);
         assert_eq!(pad.pad.modifiers(), PadModifiers::default());
+    }
+
+    #[test]
+    fn chat_reports_each_edge_once_and_never_releases_into_a_dialog() {
+        let mut pad = Controller::entered(PadPhase::Chat);
+        for (key, press) in [
+            (Key::BTN_TL, PadPress::PageLeft),
+            (Key::BTN_TR, PadPress::PageRight),
+            (Key::BTN_NORTH, PadPress::FaceLeft),
+            (Key::BTN_WEST, PadPress::FaceTop),
+            (Key::BTN_SOUTH, Navigate(Accept)),
+            (Key::BTN_EAST, Navigate(Back)),
+        ] {
+            assert_eq!(pad.key(key, 0), None);
+            assert_eq!(pad.key(key, 1), Some(PadEvent::ChatEdge(press, true)));
+            assert_eq!(pad.key(key, 1), None);
+            assert_eq!(pad.key(key, 2), None);
+            assert_eq!(pad.key(key, 0), Some(PadEvent::ChatEdge(press, false)));
+        }
+        for key in [Key::BTN_SOUTH, Key::BTN_EAST] {
+            pad.phase = Some(PadPhase::Chat);
+            assert!(pad.key(key, 1).is_some());
+            pad.phase = Some(Room);
+            assert_eq!(pad.key(key, 0), None);
+        }
+        assert_eq!(pad.key(Key::BTN_NORTH, 1), Some(Press(PadPress::FaceLeft)));
+        assert_eq!(pad.key(Key::BTN_NORTH, 0), None);
     }
 
     #[test]

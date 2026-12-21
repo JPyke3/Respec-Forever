@@ -14,6 +14,7 @@ mod localization;
 mod platform;
 mod rooms;
 mod skin;
+mod speech;
 mod terrain;
 mod terrain_view;
 mod world;
@@ -111,7 +112,10 @@ fn main() {
         std::process::exit(launch::login_guardian(env::args_os().skip(2)));
     }
 
-    env_logger::init();
+    // Font shaping traces can include private chat drafts and live captions.
+    env_logger::Builder::from_default_env()
+        .parse_filters("cosmic_text=warn")
+        .init();
     let result = if env::args_os().nth(1).as_deref() == Some(launcher::LOWER_STATUS_ARG.as_ref()) {
         localization::init();
         launcher::run_lower_status()

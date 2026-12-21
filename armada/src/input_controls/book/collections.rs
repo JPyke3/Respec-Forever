@@ -214,7 +214,7 @@ impl Visit {
                 }
                 self.confirmed = ctl["want"] == true;
                 self.controller = ctl["held"] == true;
-                self.seen = self.seen.max(ctl["n"].as_i64().unwrap_or(0));
+                self.seen = self.seen.max(ctl["n"].as_i64().filter(|n| *n > 0));
             }
             if let Some(door) = c.get("door") {
                 self.collections.row =
@@ -231,7 +231,7 @@ impl Visit {
                 self.collections.picked = None;
             }
         } else if let Some(press) = CollectionPress::parse(doc) {
-            if press.count < self.seen {
+            if self.seen.is_some_and(|last| press.count < last) {
                 return false;
             }
             if let Some(lost) = &press.lost {
@@ -239,7 +239,14 @@ impl Visit {
                 self.presses.clear();
                 return self.confirmed && lost == "B";
             }
-            self.press(press.count, press.key.as_deref());
+            self.press(
+                press.count,
+                press
+                    .key
+                    .as_deref()
+                    .and_then(PadPress::parse)
+                    .map(PadEvent::Press),
+            );
         }
         false
     }

@@ -12,21 +12,26 @@ use x11rb::{
 
 use super::display::x11_window;
 
-mod focus_arrow;
-pub(crate) use focus_arrow::FocusArrow;
+mod surface;
+mod voice_caption;
+pub(crate) use surface::FocusArrow;
+pub(crate) use voice_caption::VoiceCaption;
 
 pub(super) fn is_gamescope_root(display: &str) -> bool {
-    connect_gamescope_root(display).is_ok()
+    connect_overlay(Some(display)).is_ok()
 }
 
-fn connect_gamescope_root(
-    display: &str,
-) -> Result<(RustConnection, usize), Box<dyn std::error::Error>> {
-    let (conn, screen) = x11rb::connect(Some(&format!("unix/{display}")))?;
-    if gamescope_server_id(&conn, conn.setup().roots[screen].root)? != Some(0) {
-        return Err("The Gamescope overlay requires its root XWayland server.".into());
-    }
-    Ok((conn, screen))
+fn connect_overlay(
+    advertised: Option<&str>,
+) -> Result<(RustConnection, usize, bool), Box<dyn std::error::Error>> {
+    let display = advertised.map(|name| format!("unix/{name}"));
+    let (conn, screen) = x11rb::connect(display.as_deref())?;
+    let gamescope = match gamescope_server_id(&conn, conn.setup().roots[screen].root)? {
+        Some(0) => true,
+        None if advertised.is_none() => false,
+        _ => return Err("The Gamescope overlay requires its root XWayland server.".into()),
+    };
+    Ok((conn, screen, gamescope))
 }
 
 fn gamescope_server_id(conn: &impl Connection, root: u32) -> Result<Option<u32>, ReplyError> {

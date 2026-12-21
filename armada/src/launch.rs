@@ -35,7 +35,7 @@ mod tests;
 pub(crate) mod vela;
 
 pub(crate) use addons::prepare_for_launch;
-pub(crate) use game_window::wait_for_gamescope_window;
+pub(crate) use game_window::{steam_shortcut, wait_for_gamescope_window};
 pub use login::{LoginCredentials, check_manual_login, login_guardian, stage_login};
 pub(crate) use smart_graphics::smart_mode_seen;
 

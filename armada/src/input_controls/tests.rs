@@ -2869,7 +2869,9 @@ fn collections_relays_each_press_once_and_releases_the_room_on_back() {
         );
     }
     let mut presses = f.controls.book_presses_at(f.now);
-    assert!(presses.pop_front() == Some(PadPress::PageRight) && presses.is_empty());
+    assert!(
+        presses.pop_front() == Some(PadEvent::Press(PadPress::PageRight)) && presses.is_empty()
+    );
     f.observe_at(
         json!({"type":"collpad","v":"co3","lost":"B","n":3}),
         f.now.wall,
@@ -4043,6 +4045,16 @@ fn chat_fixture(party: bool) -> (Fixture, SystemTime) {
     chat_visit(Fixture::new(), party)
 }
 
+impl InputControls {
+    pub(crate) fn chat_test_edges(edges: &[(&str, bool)]) -> Vec<PadEvent> {
+        let (mut f, _) = chat_fixture(false);
+        for (n, (key, down)) in edges.iter().enumerate() {
+            f.observe(json!({"type":"guestpad","id":"chat","k":key,"n":n+1,"down":down}));
+        }
+        f.controls.book_presses_at(f.now).into()
+    }
+}
+
 fn chat_visit(mut f: Fixture, party: bool) -> (Fixture, SystemTime) {
     let mut report = book_hub(false);
     let pad = &mut report["hub"]["pad"];
@@ -4097,6 +4109,58 @@ impl Fixture {
         self.observe(doc);
         self.controls.tick_at(true, self.now);
     }
+}
+
+#[test]
+fn chat_relays_ordered_button_edges_only_while_it_owns_the_pad() {
+    use crate::platform::PadButton::{Accept, Back, Up};
+    use PadEvent::{ChatEdge, Press};
+    use PadPress::{FaceLeft, FaceTop, Navigate, PageLeft, PageRight};
+    let (mut f, _) = chat_fixture(false);
+    let mut n = 40;
+    for (key, press) in [
+        ("PADLSHOULDER", PageLeft),
+        ("PADRSHOULDER", PageRight),
+        ("PAD3", FaceLeft),
+        ("PAD4", FaceTop),
+        ("PAD2", Navigate(Back)),
+        ("PAD1", Navigate(Accept)),
+    ] {
+        for down in [true, false] {
+            n += 1;
+            let edge = json!({"type":"guestpad","id":"chat","k":key,"n":n,"down":down});
+            f.observe(edge.clone());
+            f.observe(edge);
+        }
+        assert_eq!(
+            f.controls.book_presses_at(f.now),
+            [ChatEdge(press, true), ChatEdge(press, false)]
+        );
+    }
+    f.observe(json!({"type":"guestpad","id":"chat","k":"PADDUP","n":n+1}));
+    assert_eq!(f.controls.book_presses_at(f.now), [Press(Navigate(Up))]);
+    f.observe(json!({"type":"guestpad","id":"chat","lost":"taken","n":n+1}));
+    f.observe(json!({"type":"guestpad","id":"chat","k":"PAD3","n":n+2,"down":false}));
+    assert!(f.controls.book_presses_at(f.now).is_empty());
+}
+
+#[test]
+fn chat_aborts_incomplete_gestures_on_lost_or_malformed_edges() {
+    use PadEvent::ChatInterrupted;
+    let (mut f, _) = chat_fixture(false);
+    f.observe(json!({"type":"guestpad","id":"chat","k":"PADLSHOULDER","n":1,"down":true}));
+    f.observe(json!({"type":"guestpad","id":"chat","k":"PAD2","n":3,"down":false}));
+    assert_eq!(f.controls.book_presses_at(f.now), [ChatInterrupted]);
+    f.observe(json!({"type":"guestpad","id":"chat","k":"PAD2","n":4}));
+    assert_eq!(f.controls.book_presses_at(f.now), [ChatInterrupted]);
+    f.observe(json!({"type":"guestpad","id":"chat","k":"PAD3","n":5,"down":true}));
+    f.observe(json!({"type":"interact","holder":"pad:radial"}));
+    f.observe(json!({"type":"interact","holder":"pad:chat"}));
+    assert_eq!(f.controls.book_presses_at(f.now), [ChatInterrupted]);
+    for n in 6..23 {
+        f.observe(json!({"type":"guestpad","id":"chat","k":"PAD1","n":n,"down":n % 2 == 0}));
+    }
+    assert_eq!(f.controls.book_presses_at(f.now), [ChatInterrupted]);
 }
 
 #[test]

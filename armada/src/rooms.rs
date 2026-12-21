@@ -501,13 +501,18 @@ pub fn view<'a>(
         .spacing(5)
         .into(),
         "calendar" => calendar::view(&fields["calendar"], &art, &state.calendar, ui_scale),
-        "chat" => state.chat.view(
-            viewport.width,
-            ui_scale,
-            controls,
-            typing,
-            chat::Layout::Room,
-        ),
+        "chat" => {
+            let shortcut = controller::TalkShortcut::read(fields)
+                .map(|shortcut| shortcut.hint(controller).view(|key| art.kit(key)));
+            state.chat.view(
+                viewport.width,
+                ui_scale,
+                controls,
+                typing,
+                chat::Layout::Room,
+                shortcut,
+            )
+        }
         "spellbook" | "spells" => {
             state
                 .book

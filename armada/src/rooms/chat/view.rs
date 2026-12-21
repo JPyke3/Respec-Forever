@@ -1,8 +1,77 @@
 use super::*;
+use crate::companion::focus::{button as press, button_with_id, confirm_button, press_button};
 use crate::input_controls::PadPress;
+use crate::localization::{tr, tr_format};
 use crate::platform::PadButton;
-use iced::Color;
-use iced::widget::{Space, column, mouse_area, opaque, stack, text::Shaping};
+use crate::rooms::{Pane, Surface, action, note, pane_scroll, surface};
+use crate::skin::{self, MUTED, SERIF};
+use iced::widget::text::Shaping;
+use iced::widget::text_editor::TextEditor;
+use iced::widget::{Space, canvas, column, container, mouse_area, opaque, row, stack, text};
+use iced::{Alignment, Color, Fill, Length, Point, Rectangle, Renderer, Theme, mouse};
+
+pub(super) const REVIEW_EDIT_FOCUS: &str = "chat-review-edit";
+
+struct Mic;
+
+impl canvas::Program<RoomMessage> for Mic {
+    type State = ();
+
+    fn draw(
+        &self,
+        _: &(),
+        renderer: &Renderer,
+        theme: &Theme,
+        bounds: Rectangle,
+        _: mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let mut frame = crate::companion::paint::frame(renderer, bounds);
+        let tint = skin::colors(theme).accent;
+        frame.fill(
+            &canvas::Path::rounded_rectangle(
+                Point::new(7., 2.),
+                iced::Size::new(8., 13.),
+                4.0.into(),
+            ),
+            tint,
+        );
+        frame.stroke(
+            &canvas::Path::new(|p| {
+                p.move_to(Point::new(4., 10.));
+                p.quadratic_curve_to(Point::new(4., 17.), Point::new(11., 17.));
+                p.quadratic_curve_to(Point::new(18., 17.), Point::new(18., 10.));
+                p.move_to(Point::new(11., 17.));
+                p.line_to(Point::new(11., 21.));
+                p.move_to(Point::new(7., 21.));
+                p.line_to(Point::new(15., 21.));
+            }),
+            canvas::Stroke::default().with_width(1.5).with_color(tint),
+        );
+        vec![frame.into_geometry()]
+    }
+}
+
+fn control(label: &str, selected: bool, message: Message) -> Pane<'static> {
+    press(
+        action(
+            text(tr(label).to_owned())
+                .size(16)
+                .center()
+                .wrapping(text::Wrapping::WordOrGlyph),
+            selected,
+        ),
+        RoomMessage::Chat(message),
+    )
+}
+
+fn status_line(status: &str) -> Option<Pane<'static>> {
+    (!status.is_empty()).then(|| {
+        note(status.to_owned())
+            .width(Fill)
+            .wrapping(text::Wrapping::WordOrGlyph)
+            .into()
+    })
+}
 
 pub(super) struct Choice {
     label: String,
@@ -369,24 +438,26 @@ impl State {
         column![bar, log].spacing(5).height(Fill).into()
     }
 
-    pub(super) fn chip(&self) -> Pane<'static> {
-        let target = self.target();
-        let live = self.review.is_none()
-            && (self.copy_whisper.is_some() || self.tabs.selected().is_none());
+    fn destination(&self, target: &Channel, picker: Option<Menu>, width: Length) -> Pane<'static> {
         let label = target.caption();
         let text = text(format!(
             "{}{}",
             shorten(&label, 16),
-            if live { "  ▴" } else { "" }
+            if picker.is_some() { "  ▴" } else { "" }
         ))
         .shaping(Shaping::Advanced)
         .size(16)
         .color(target.tint())
         .center()
-        .width(Fill);
-        let chip = action(text, live).width(158).padding([8, 4]);
-        let chip = if live {
-            press(chip, RoomMessage::Chat(Message::Menu(Menu::Send)))
+        .width(if width == Length::Shrink {
+            Length::Shrink
+        } else {
+            Fill
+        })
+        .wrapping(text::Wrapping::WordOrGlyph);
+        let chip = action(text, false).width(width).padding([8, 6]);
+        let chip = if let Some(menu) = picker {
+            press(chip, RoomMessage::Chat(Message::Menu(menu)))
         } else {
             chip.into()
         };
@@ -395,5 +466,335 @@ impl State {
         } else {
             chip
         }
+    }
+
+    pub(crate) fn keyboard_button(&self, layout: Layout) -> Pane<'static> {
+        let (label, size, id) = if self.review.is_some() {
+            ("Edit", 16, REVIEW_EDIT_FOCUS)
+        } else if layout == Layout::Pod {
+            ("Type", 19, POD_TYPE_FOCUS)
+        } else if matches!(self.board, InputBoard::Closed) {
+            ("Type", 16, POD_TYPE_FOCUS)
+        } else {
+            ("Keyboard", 16, POD_TYPE_FOCUS)
+        };
+        button_with_id(
+            action(
+                text(tr(label))
+                    .size(size)
+                    .center()
+                    .wrapping(text::Wrapping::WordOrGlyph),
+                matches!(self.board, InputBoard::Keyboard(_)),
+            ),
+            RoomMessage::Chat(Message::ToggleKeyboard),
+            Some(id),
+        )
+    }
+
+    fn mic(&self, shortcut: Option<Pane<'static>>, width: Length) -> Pane<'static> {
+        let caption = |label: &'static str| {
+            text(label)
+                .shaping(Shaping::Advanced)
+                .size(17)
+                .wrapping(text::Wrapping::WordOrGlyph)
+        };
+        let contents = row![canvas::Canvas::new(Mic).width(22).height(22)]
+            .spacing(8)
+            .align_y(Alignment::Center);
+        let contents = if let Some(speech) = &self.talk {
+            contents.push(caption(tr(if speech.talk.recording() {
+                "Listening"
+            } else {
+                "Transcribing"
+            })))
+        } else if let Some(shortcut) = shortcut
+            && let Some((before, after)) = tr("Hold {shortcut} to talk").split_once("{shortcut}")
+        {
+            let phrase = |part: &'static str| {
+                let part = part.trim();
+                (!part.is_empty()).then(|| caption(part))
+            };
+            contents
+                .push_maybe(phrase(before))
+                .push(shortcut)
+                .push_maybe(phrase(after))
+        } else {
+            contents.push(caption(tr("Hold to Talk")))
+        };
+        press_button(
+            action(
+                container(contents)
+                    .width(if width == Length::Shrink {
+                        Length::Shrink
+                    } else {
+                        Fill
+                    })
+                    .align_x(Alignment::Center),
+                true,
+            )
+            .width(width)
+            .padding([9, 12]),
+            RoomMessage::Chat(self.talk_down(TalkInput::Pointer)),
+            RoomMessage::Chat(Message::TalkUp(TalkInput::Pointer)),
+        )
+    }
+
+    pub(crate) fn voice_controls(&self, shortcut: Option<Pane<'static>>) -> Option<Pane<'static>> {
+        (self.copy_whisper.is_none()).then(|| {
+            if self.review.is_some() {
+                return control("Cancel", false, Message::CancelSpeech);
+            }
+            let trailing = if self.talk.is_some() {
+                control("Cancel", false, Message::CancelSpeech)
+            } else {
+                self.destination(&self.tabs.prefs.talk, Some(Menu::Talk), Length::Shrink)
+            };
+            row![self.mic(shortcut, Length::Shrink), trailing]
+                .spacing(4)
+                .align_y(Alignment::Center)
+                .into()
+        })
+    }
+
+    fn room_voice(&self, shortcut: Option<Pane<'static>>, ui_scale: f32) -> Pane<'_> {
+        let (target, picker) = match &self.talk {
+            Some(speech) => (&speech.target, None),
+            None => (&self.tabs.prefs.talk, Some(Menu::Talk)),
+        };
+        let controls = row![
+            self.mic(shortcut, Length::FillPortion(2)),
+            self.destination(target, picker, Fill),
+        ]
+        .spacing(7)
+        .align_y(Alignment::Center);
+        let controls = if self.talk.is_some() {
+            controls.push(control("Cancel", false, Message::CancelSpeech))
+        } else {
+            controls
+                .push(self.keyboard_button(Layout::Room))
+                .push(control("Quick chat", false, Message::TogglePhrases))
+        };
+        column![controls]
+            .push_maybe(self.talk.as_ref().and_then(|speech| {
+                (!speech.preview.text().is_empty())
+                    .then(|| self.field(&speech.preview, ui_scale, false, false))
+            }))
+            .push_maybe(status_line(tr(self.status)))
+            .spacing(7)
+            .into()
+    }
+
+    fn field<'a>(
+        &self,
+        editor: &'a Editor,
+        ui_scale: f32,
+        compact: bool,
+        editable: bool,
+    ) -> Pane<'a> {
+        let height = if compact {
+            DRAFT_HEIGHT_PX / 2.0 + DRAFT_PADDING_PX
+        } else {
+            DRAFT_HEIGHT_PX
+        };
+        let field = TextEditor::new(&editor.content)
+            .font(skin::body_font())
+            .size(CHAT_DRAFT_PX / ui_scale)
+            .line_height(DRAFT_LINE_HEIGHT)
+            .padding(DRAFT_PADDING_PX / ui_scale)
+            .height(height / ui_scale);
+        if editable {
+            field
+                .placeholder(tr("Write a chat draft"))
+                .on_action(|edit| RoomMessage::Chat(Message::Edit(edit)))
+                .into()
+        } else {
+            field
+                .style(|theme, _| {
+                    use iced::widget::text_editor::{self, Status};
+                    let mut style = text_editor::default(theme, Status::Active);
+                    style.border.color = skin::GOLD;
+                    style
+                })
+                .into()
+        }
+    }
+
+    fn board(&self) -> Option<Pane<'_>> {
+        match &self.board {
+            InputBoard::Closed | InputBoard::Editing => None,
+            InputBoard::Keyboard(board) => Some(board.view(
+                "Chat keyboard",
+                "",
+                keyboard::Layout::Chat,
+                |key| RoomMessage::Chat(Message::Key(key)),
+            )),
+            InputBoard::Phrases => Some(
+                column(PRESETS.chunks(4).map(|phrases| {
+                    row(phrases.iter().map(|&phrase| {
+                        press(
+                            action(text(phrase).size(16).center().width(Fill), false)
+                                .width(Fill)
+                                .height(38),
+                            RoomMessage::Chat(Message::Phrase(phrase)),
+                        )
+                    }))
+                    .spacing(5)
+                    .into()
+                }))
+                .spacing(5)
+                .into(),
+            ),
+        }
+    }
+
+    fn draft_controls(
+        &self,
+        ui_scale: f32,
+        controls: Option<&InputControls>,
+        options: Options,
+        layout: Layout,
+    ) -> Pane<'_> {
+        let review = self.review.is_some();
+        let typed = !review;
+        let pod = layout == Layout::Pod;
+        let draft = self.draft.text();
+        let target = self.target();
+        let command = is_command(&draft);
+        let error = (!draft.is_empty())
+            .then(|| validate_draft(&draft).err())
+            .flatten();
+        let can_copy = !draft.trim().is_empty() && error.is_none();
+        let capture = controls.and_then(InputControls::chat_capture);
+        let available = self.tabs.can.allows(&target);
+        let copy_only = command || self.copy_whisper.is_some();
+        let send = capture
+            .filter(|_| can_copy && available && !copy_only)
+            .map(|capture| {
+                confirm_button(
+                    action(text(tr("Send")).size(16).center(), true),
+                    RoomMessage::Chat(Message::Send(capture, target.clone(), draft.clone())),
+                )
+            });
+        let status = if let Some(error) = error {
+            tr(error).to_owned()
+        } else if !self.status.is_empty() {
+            tr(self.status).to_owned()
+        } else if !available {
+            tr("This chat is no longer available.").to_owned()
+        } else if can_copy && (copy_only || send.is_none()) {
+            if let Channel::Whisper(name) = &target
+                && !command
+            {
+                tr_format(
+                    "Paste the draft into a whisper to {name} in WoW.",
+                    &[("name", name)],
+                )
+            } else {
+                tr(COPY_HINT).to_owned()
+            }
+        } else {
+            String::new()
+        };
+        let picker = (typed && (self.copy_whisper.is_some() || self.tabs.selected().is_none()))
+            .then_some(Menu::Send);
+        let destination = self.destination(&target, picker, Length::Fixed(158.));
+        let editing = matches!(self.board, InputBoard::Keyboard(_));
+        let field = self.field(&self.draft, ui_scale, editing, true);
+        let field: Pane<'_> = if pod {
+            row![destination, field]
+                .spacing(7)
+                .align_y(Alignment::Center)
+                .into()
+        } else {
+            column![
+                row![destination]
+                    .push_maybe(typed.then(|| control("Back", false, Message::CloseComposer)))
+                    .push(self.keyboard_button(layout))
+                    .push_maybe(typed.then(|| control(
+                        "Quick chat",
+                        matches!(self.board, InputBoard::Phrases),
+                        Message::TogglePhrases,
+                    )))
+                    .spacing(7)
+                    .width(Fill)
+                    .wrap(),
+                field,
+            ]
+            .spacing(7)
+            .into()
+        };
+        let tools = row![
+            text(format!(
+                "{} / {MAX_DRAFT_BYTES} {}",
+                draft.len(),
+                tr("bytes")
+            ))
+            .color(MUTED)
+            .size(14)
+        ]
+        .push_maybe((pod && typed).then(|| {
+            control(
+                "Quick chat",
+                matches!(self.board, InputBoard::Phrases),
+                Message::TogglePhrases,
+            )
+        }))
+        .push_maybe((!draft.is_empty()).then(|| control("Clear", false, Message::Clear)))
+        .push_maybe((review && !pod).then(|| control("Back", false, Message::CancelSpeech)))
+        .push_maybe(
+            (can_copy && (pod || send.is_none()))
+                .then(|| control("Copy draft", send.is_none(), Message::Copy)),
+        )
+        .push_maybe(send)
+        .spacing(7)
+        .width(Fill)
+        .wrap();
+        column![field, tools]
+            .push_maybe(status_line(&status))
+            .push_maybe(self.draft.strip(options, &[], &self.local, |pick| {
+                RoomMessage::Chat(Message::Suggestion(pick))
+            }))
+            .push_maybe(self.board())
+            .spacing(7)
+            .into()
+    }
+
+    pub(crate) fn view<'a>(
+        &'a self,
+        width: f32,
+        ui_scale: f32,
+        controls: Option<&InputControls>,
+        options: Options,
+        layout: Layout,
+        shortcut: Option<Pane<'static>>,
+    ) -> Pane<'a> {
+        let composer = match (layout, &self.talk) {
+            (Layout::Pod, Some(speech)) => {
+                column![self.field(&speech.preview, ui_scale, false, false)]
+                    .push_maybe(status_line(tr(self.status)))
+                    .spacing(7)
+                    .into()
+            }
+            (Layout::Room, Some(_)) => self.room_voice(shortcut, ui_scale),
+            (Layout::Room, None)
+                if self.review.is_none()
+                    && self.copy_whisper.is_none()
+                    && matches!(self.board, InputBoard::Closed) =>
+            {
+                self.room_voice(shortcut, ui_scale)
+            }
+            _ => self.draft_controls(ui_scale, controls, options, layout),
+        };
+        column![
+            self.feed(CHAT_LINE_PX / ui_scale, width),
+            container(composer)
+                .width(Fill)
+                .padding(10)
+                .style(skin::panel),
+        ]
+        .spacing(7)
+        .width(Fill)
+        .height(Fill)
+        .into()
     }
 }

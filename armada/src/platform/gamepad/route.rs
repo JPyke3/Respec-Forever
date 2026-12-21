@@ -29,8 +29,7 @@ impl Route {
     pub(crate) fn open() -> io::Result<(Self, PathBuf)> {
         let (sysfs, node) = steam_event_node(Path::new("/sys/devices/virtual/input"))?;
         let source = open_input(&Path::new("/dev/input").join(node))?;
-        let id = source.input_id();
-        if !source.name().is_some_and(steam_pad_name) || (id.vendor(), id.product()) != STEAM_ID {
+        if !is_steam_pad(source.name(), &source.input_id()) {
             return Err(io::Error::other(
                 "Steam controller changed during discovery",
             ));
@@ -94,6 +93,10 @@ fn numbered_node(name: &OsStr, prefix: &[u8]) -> bool {
 fn steam_pad_name(name: &str) -> bool {
     name.strip_prefix(STEAM_PREFIX)
         .is_some_and(|slot| matches!(slot, "0" | "1" | "2" | "3"))
+}
+
+pub(super) fn is_steam_pad(name: Option<&str>, id: &InputId) -> bool {
+    name.is_some_and(steam_pad_name) && (id.vendor(), id.product()) == STEAM_ID
 }
 
 fn steam_event_node(virtual_inputs: &Path) -> io::Result<(PathBuf, OsString)> {

@@ -67,7 +67,7 @@ impl Setting {
     }
 }
 
-fn toggle(action: fn(bool) -> Action, current: bool) -> Vec<Entry<'static>> {
+pub(super) fn toggle(action: fn(bool) -> Action, current: bool) -> Vec<Entry<'static>> {
     [("Off", false), ("On", true)]
         .into_iter()
         .map(|(label, enabled)| Entry::new(label, action(enabled)).current(current == enabled))

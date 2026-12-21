@@ -100,3 +100,10 @@ The device ID implementation and authentication protocol also draw on
 [Scuffle at 5efccb4](https://github.com/nyrda/scuffle/tree/5efccb44777bba7e28e70ef782564b713e7373b5),
 copyright 2026 nyrda, MIT. See `armada/battlenet/bridge/LICENSE.scuffle`
 or `notices/LICENSE.scuffle` in builds that include the helper.
+
+## Whisper
+
+The AppImage includes [whisper.cpp v1.9.6](https://github.com/ggml-org/whisper.cpp/tree/v1.9.6).
+Its MIT license is in `notices/LICENSE.whisper.cpp`. The optional
+[Whisper base.en model](https://huggingface.co/ggerganov/whisper.cpp)
+downloads separately.

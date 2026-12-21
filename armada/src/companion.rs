@@ -30,6 +30,7 @@ use crate::world::{LogObservation, WorldLog};
 use crate::{rooms, skin};
 
 mod bottom;
+mod chat_gesture;
 mod combat_overlay;
 pub(crate) mod controller;
 mod controller_focus;
@@ -255,6 +256,7 @@ enum Message {
     Wheel(wheel::Action),
     Key(Named, keyboard::Modifiers, bool),
     CapturedKeyRelease(Named, keyboard::Modifiers),
+    TalkKey(window::Id, bool),
     Close,
     Frame,
     Tick,
@@ -466,6 +468,8 @@ struct Companion {
     controller: controller::State,
     wheel: Option<wheel::Active>,
     wheel_keys: HashSet<WheelKind>,
+    talk_key_down: bool,
+    chat_gesture: chat_gesture::Gesture,
     spellbook_keys: HashMap<Named, rooms::SpellbookGesture>,
     spellbook_pad: [Option<rooms::SpellbookGesture>; 2],
 }
@@ -608,6 +612,8 @@ impl Companion {
                 controller,
                 wheel: None,
                 wheel_keys: HashSet::new(),
+                talk_key_down: false,
+                chat_gesture: Default::default(),
                 spellbook_keys: HashMap::new(),
                 spellbook_pad: [None; 2],
             },
@@ -650,6 +656,15 @@ impl Companion {
                     | window::Event::Focused
                     | window::Event::Unfocused),
                 ) => Some(Message::Window(id, event)),
+                iced::Event::Keyboard(keyboard::Event::KeyPressed {
+                    key: Key::Named(Named::F5),
+                    modifiers,
+                    ..
+                }) if modifiers.is_empty() => Some(Message::TalkKey(id, true)),
+                iced::Event::Keyboard(keyboard::Event::KeyReleased {
+                    key: Key::Named(Named::F5),
+                    ..
+                }) => Some(Message::TalkKey(id, false)),
                 iced::Event::Keyboard(keyboard::Event::KeyPressed {
                     key: Key::Named(key),
                     modifiers,
@@ -880,6 +895,9 @@ impl Companion {
             return task;
         }
         self.sync_combat_overlay();
+        if self.page == Page::Room(CHAT) || page == Page::Room(CHAT) {
+            self.sync_chat_pad();
+        }
         if covered != self.covered() {
             self.clear_spellbook_input();
         }
@@ -911,6 +929,12 @@ impl Companion {
             message => message,
         };
         if self.closing_at.is_some() && !matches!(message, Message::Tick) {
+            return Task::none();
+        }
+        if let Message::TalkKey(id, down) = message {
+            if id == self.window && std::mem::replace(&mut self.talk_key_down, down) != down {
+                return self.chat_talk_edge(rooms::chat::TalkInput::Keyboard, down);
+            }
             return Task::none();
         }
         if let Message::CombatCast(started, cell) = message {
@@ -1019,6 +1043,9 @@ impl Companion {
             Message::Focused(focused) => {
                 let changed = self.focused != focused;
                 self.focused = focused;
+                if !focused {
+                    self.talk_key_down = false;
+                }
                 if !focused && !self.combat_overlay.blocks_page() {
                     self.interact.interrupt();
                     self.interact.down = None;
@@ -1139,6 +1166,7 @@ impl Companion {
             }
             Message::Key(key, modifiers, pressed) => self.key(key, modifiers, pressed),
             Message::CapturedKeyRelease(..) => unreachable!("handled before page input"),
+            Message::TalkKey(..) => unreachable!("handled before page input"),
             Message::Close => self.begin_close(),
             Message::Routed(packet) => self.routed_input(packet),
             Message::Tick => Task::batch([self.refresh(), self.poll_controller()]),
@@ -1816,6 +1844,9 @@ impl Companion {
         }
 
         let in_world = self.log.world.in_world;
+        if self.page == Page::Room(CHAT) {
+            self.sync_chat_pad();
+        }
         let chat = &mut self.rooms.chat;
         let character_changed = (changed || was_in_world != in_world)
             && self
@@ -1830,7 +1861,7 @@ impl Companion {
             chat.game_words(&self.log.world.fields);
         }
         let before = chat.preferences().talk.clone();
-        chat.sync(self.controls.as_mut());
+        let chat_focus = chat.sync(self.controls.as_mut()).map(Message::Room);
         if chat.preferences().talk != before {
             self.settings.bottom.save_chat(chat.preferences());
         }
@@ -2165,11 +2196,18 @@ impl Companion {
             && let Some(controls) = &mut self.controls
         {
             let page = self.page;
-            for press in controls.book_presses() {
+            for event in controls.book_presses() {
                 if self.page != page || self.pad_focus.direct() {
                     break;
                 }
-                navigation = navigation.chain(self.navigate_pad(press));
+                if page == Page::Room(CHAT) {
+                    if self.pad_focus.active() || !self.chat_input() {
+                        break;
+                    }
+                    navigation = navigation.chain(self.chat_pad_event(event));
+                } else if let PadEvent::Press(press) = event {
+                    navigation = navigation.chain(self.navigate_pad(press));
+                }
             }
         }
         while let Some(event) = self
@@ -2250,6 +2288,7 @@ impl Companion {
                 .chain(dungeon_focus)
                 .chain(transition)
                 .chain(navigation),
+            chat_focus,
             modal_scroll,
             self.refresh_tip(),
             sheet_focus,
@@ -2342,10 +2381,35 @@ impl Companion {
     }
 
     fn interrupt_chat(&mut self) {
+        self.chat_gesture = Default::default();
         self.rooms.chat.cancel_talk();
         if let Some(controls) = &mut self.controls {
             controls.cancel_chat();
         }
+    }
+
+    fn chat_input(&self) -> bool {
+        self.page == Page::Room(CHAT)
+            && self.log.world.in_world
+            && self.power == Power::Idle
+            && !self.covered()
+            && !self.combat_overlay.blocks_page()
+            && self.wheel.is_none()
+            && self.context.is_none()
+            && self.pause_tool().is_none()
+    }
+
+    fn chat_talk_edge(&mut self, input: rooms::chat::TalkInput, down: bool) -> Task<Message> {
+        use rooms::chat::Message as Chat;
+
+        if !self.chat_input() {
+            return Task::none();
+        }
+        self.handle(Message::Room(rooms::Message::Chat(if down {
+            self.rooms.chat.talk_down(input)
+        } else {
+            Chat::TalkUp(input)
+        })))
     }
 
     fn sync_local_pad(&self) {
@@ -2612,6 +2676,9 @@ impl Companion {
             }
         }
         if self.page == Page::Room(CHAT) || self.rooms.chat.menu_open() {
+            if press == Navigate(PadButton::Back) && self.rooms.chat.cancel_speech() {
+                return Task::none();
+            }
             if let Some(event) = self.rooms.chat.navigate(press) {
                 return self.update(Message::Room(rooms::Message::Chat(event)));
             }
@@ -3069,7 +3136,7 @@ impl Companion {
     }
 
     fn back(&mut self) -> Task<Message> {
-        if self.rooms.chat.cancel_talk()
+        if self.rooms.chat.cancel_speech()
             || self.rooms.chat.dismiss_menu()
             || self.dashboard.editor.dismiss()
         {

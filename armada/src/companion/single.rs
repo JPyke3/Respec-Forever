@@ -436,6 +436,7 @@ impl Companion {
                                 self.controls.as_ref(),
                                 self.settings.prefs.typing,
                                 rooms::chat::Layout::Pod,
+                                None,
                             )
                             .map(Message::Room),
                     )
@@ -548,12 +549,20 @@ impl Companion {
         .align_y(iced::Alignment::Center);
         if room == CHAT {
             let chat = &self.rooms.chat;
+            let shortcut = controller::TalkShortcut::read(&self.log.world.fields).map(|shortcut| {
+                shortcut
+                    .hint(self.controller.display())
+                    .view(|key| navigation::kit_art(&self.assets, key))
+            });
             header = header
                 .push(
                     chat.keyboard_button(rooms::chat::Layout::Pod)
                         .map(Message::Room),
                 )
-                .push_maybe(chat.voice_controls().map(|voice| voice.map(Message::Room)));
+                .push_maybe(
+                    chat.voice_controls(shortcut)
+                        .map(|voice| voice.map(Message::Room)),
+                );
         } else if room == MAP {
             let sheet = self.single.sheet != Sheet::Closed;
             let y = self.controller.display().command_badge(controller::Face::Y);

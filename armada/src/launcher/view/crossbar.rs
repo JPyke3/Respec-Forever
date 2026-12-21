@@ -162,6 +162,9 @@ fn hint(launcher: &Launcher) -> &str {
                 return note;
             }
             match action {
+                Some(Action::Addon(input)) if input.command == Command::OpenVoice => {
+                    voice::CATALOG_HELP
+                }
                 Some(Action::Addon(input)) if input.command == Command::PickZip => {
                     "Select trusted ZIP files to review before importing."
                 }
@@ -228,6 +231,17 @@ fn menu_for(launcher: &Launcher, mode: ScreenMode) -> Option<Menu<'_>> {
             help: Cow::Owned(settings::help(launcher, page)),
             warning: launcher.settings_error.is_some(),
         }),
+        Page::Addons(Manager {
+            phase: Phase::Voice(page),
+            ..
+        }) => {
+            let (help, warning) = voice::help(launcher, *page);
+            Some(Menu {
+                title: Some(Cow::Borrowed(voice::title(*page))),
+                help: Cow::Owned(help),
+                warning,
+            })
+        }
         Page::Addons(
             manager @ Manager {
                 phase: Phase::Detail(item),
