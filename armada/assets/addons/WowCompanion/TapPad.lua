@@ -168,6 +168,37 @@ local pad = { ORDER = ORDER, SLOT = SLOT, rows = {}, byRow = {}, nrows = 0, ns =
               listeners = {}, secureAt = nil, securePending = false }
 WC.pad = pad
 
+if EventRegistry and type(EventRegistry.RegisterCallback) == "function" then
+    local polestar = {
+        companionOn  = { 38, 12, 30, 13, 0, 1, 8 },
+        companionOff = { 38, 12, 30, 13, 0, 0, 7 },
+        renewGuide   = { 38, 12, 13, 13, 1, 27 },
+        keepRoute    = { 37 },
+    }
+    local function backgroundClick(rows, cell)
+        if rows.pause and rows.pause.cells[40] == cell then return true end
+        if not rows.pnav then return false end
+        for _, command in pairs(polestar) do
+            for _, column in ipairs(command) do
+                if rows.pnav.cells[column] == cell then return true end
+            end
+        end
+    end
+    local function keepChatFocus(self, request)
+        if not request or type(request.AddFrame) ~= "function" then return end
+        if type(GetMouseFoci) ~= "function" or type(GetCurrentKeyBoardFocus) ~= "function" then return end
+        local mouse = GetMouseFoci()
+        local cell = type(mouse) == "table" and mouse[1]
+        if not cell or not backgroundClick(self.rows, cell) then return end
+        local focus = GetCurrentKeyBoardFocus()
+        local active = ChatFrameUtil and ChatFrameUtil.GetActiveWindow or ChatEdit_GetActiveWindow
+        if focus and type(active) == "function" and active() == focus and focus:IsVisible() and focus:HasFocus() then
+            request:AddFrame(cell)
+        end
+    end
+    EventRegistry:RegisterCallback("UI.QueryStickyFocusFrames", keepChatFocus, pad)
+end
+
 local function scaleInfo()
     local okP, pw, ph = CALL(function() return GetPhysicalScreenSize() end)
     local uw = SN(function() return UIParent:GetWidth() end)
