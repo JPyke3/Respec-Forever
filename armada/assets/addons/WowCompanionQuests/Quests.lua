@@ -2538,7 +2538,7 @@ end
 local function specFor(id)
     local spec = {
         extra = extraFor(id),
-        both = id == "chat" and { "PAD3" } or nil,
+        both = id == "chat" and { "PADLSHOULDER", "PADRSHOULDER", "PAD1", "PAD2", "PAD3", "PAD4" } or nil,
         -- q36 (capture v20, Interact i107; the user's ruling 2026-10-09: Start opens the pause wheel over EVERY room): the wheels open OVER
         -- a room that holds -- the room is suspended (no lost, no leave, its hidden window stays hidden) and resumed exactly as it was when
         -- the wheel lets go. An older capture just queues the take, as before

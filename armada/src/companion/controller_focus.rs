@@ -85,7 +85,7 @@ impl Companion {
                 }
             }
             PadFocus::Direct { turn, .. } => {
-                self.rooms.chat.cancel_controller_talk();
+                self.interrupt_chat_pad();
                 self.pause.direct = false;
                 self.controller_modifiers(Some(PadModifiers::default()));
                 if let Some(link) = &self.pad_link {
@@ -141,6 +141,8 @@ impl Companion {
             PadPhase::Tool
         } else if self.page == Page::HomeMenu {
             PadPhase::Wheel
+        } else if self.chat_input() {
+            PadPhase::Chat
         } else {
             PadPhase::Room
         };
@@ -219,7 +221,7 @@ impl Companion {
         };
         self.last_turn = packet.turn;
         self.release_controller();
-        self.rooms.chat.cancel_controller_talk();
+        self.interrupt_chat_pad();
         self.pad_focus = PadFocus::Direct {
             turn: packet.turn,
             pad,
@@ -261,14 +263,9 @@ impl Companion {
     }
 
     fn direct_event(&mut self, event: PadEvent) -> Task<Message> {
-        let event = match event {
-            PadEvent::FaceLeftEdge(down) if self.page == Page::Room(super::CHAT) => {
-                return self.chat_talk_edge(crate::rooms::chat::TalkInput::Controller, down);
-            }
-            PadEvent::FaceLeftEdge(true) => PadEvent::Press(PadPress::FaceLeft),
-            PadEvent::FaceLeftEdge(false) => return Task::none(),
-            event => event,
-        };
+        if self.chat_input() && matches!(event, PadEvent::ChatEdge(..) | PadEvent::Press(_)) {
+            return self.chat_pad_event(event);
+        }
         if event == PadEvent::Press(PadPress::Navigate(PadButton::Accept))
             && let PadFocus::Direct {
                 bag_press_intent, ..

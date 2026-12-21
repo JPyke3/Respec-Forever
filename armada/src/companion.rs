@@ -30,6 +30,7 @@ use crate::world::{LogObservation, WorldLog};
 use crate::{rooms, skin};
 
 mod bottom;
+mod chat_gesture;
 mod combat_overlay;
 pub(crate) mod controller;
 mod controller_focus;
@@ -468,6 +469,7 @@ struct Companion {
     wheel: Option<wheel::Active>,
     wheel_keys: HashSet<WheelKind>,
     talk_key_down: bool,
+    chat_gesture: chat_gesture::Gesture,
     spellbook_keys: HashMap<Named, rooms::SpellbookGesture>,
     spellbook_pad: [Option<rooms::SpellbookGesture>; 2],
 }
@@ -611,6 +613,7 @@ impl Companion {
                 wheel: None,
                 wheel_keys: HashSet::new(),
                 talk_key_down: false,
+                chat_gesture: Default::default(),
                 spellbook_keys: HashMap::new(),
                 spellbook_pad: [None; 2],
             },
@@ -892,6 +895,9 @@ impl Companion {
             return task;
         }
         self.sync_combat_overlay();
+        if self.page == Page::Room(CHAT) || page == Page::Room(CHAT) {
+            self.sync_chat_pad();
+        }
         if covered != self.covered() {
             self.clear_spellbook_input();
         }
@@ -1838,15 +1844,8 @@ impl Companion {
         }
 
         let in_world = self.log.world.in_world;
-        if self.page == Page::Room(CHAT)
-            && !self.pad_focus.direct()
-            && self
-                .controls
-                .as_ref()
-                .and_then(|c| c.book_capture(BookPage::Chat))
-                .is_none()
-        {
-            self.rooms.chat.cancel_controller_talk();
+        if self.page == Page::Room(CHAT) {
+            self.sync_chat_pad();
         }
         let chat = &mut self.rooms.chat;
         let character_changed = (changed || was_in_world != in_world)
@@ -2201,13 +2200,14 @@ impl Companion {
                 if self.page != page || self.pad_focus.direct() {
                     break;
                 }
-                navigation = navigation.chain(match event {
-                    PadEvent::Press(press) => self.navigate_pad(press),
-                    PadEvent::FaceLeftEdge(down) => {
-                        self.chat_talk_edge(rooms::chat::TalkInput::Controller, down)
+                if page == Page::Room(CHAT) {
+                    if self.pad_focus.active() || !self.chat_input() {
+                        break;
                     }
-                    _ => Task::none(),
-                });
+                    navigation = navigation.chain(self.chat_pad_event(event));
+                } else if let PadEvent::Press(press) = event {
+                    navigation = navigation.chain(self.navigate_pad(press));
+                }
             }
         }
         while let Some(event) = self
@@ -2380,24 +2380,28 @@ impl Companion {
     }
 
     fn interrupt_chat(&mut self) {
+        self.chat_gesture = Default::default();
         self.rooms.chat.cancel_talk();
         if let Some(controls) = &mut self.controls {
             controls.cancel_chat();
         }
     }
 
+    fn chat_input(&self) -> bool {
+        self.page == Page::Room(CHAT)
+            && self.log.world.in_world
+            && self.power == Power::Idle
+            && !self.covered()
+            && !self.combat_overlay.blocks_page()
+            && self.wheel.is_none()
+            && self.context.is_none()
+            && self.pause_tool().is_none()
+    }
+
     fn chat_talk_edge(&mut self, input: rooms::chat::TalkInput, down: bool) -> Task<Message> {
         use rooms::chat::Message as Chat;
 
-        if self.page != Page::Room(CHAT)
-            || !self.log.world.in_world
-            || self.power != Power::Idle
-            || self.covered()
-            || self.combat_overlay.blocks_page()
-            || self.wheel.is_some()
-            || self.context.is_some()
-            || self.pause_tool().is_some()
-        {
+        if !self.chat_input() {
             return Task::none();
         }
         self.handle(Message::Room(rooms::Message::Chat(if down {

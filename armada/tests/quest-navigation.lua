@@ -164,14 +164,24 @@ if not fixture then
         state = function() return {holder = holder} end,
     }
     assert(WC.questGuests.hold("chat") and holder == "pad:chat")
-    assert(spec.both[1] == "PAD3" and #spec.both == 1)
-    spec.press("PAD3", true)
-    local down = last.guestpad
-    assert(down.id == "chat" and down.k == "PAD3" and down.down == true)
-    spec.press("PAD3", false)
-    assert(last.guestpad.k == "PAD3" and last.guestpad.down == false and last.guestpad.n == down.n + 1)
-    spec.press("PAD2")
-    assert(last.guestpad.k == "PAD2" and last.guestpad.down == nil)
+    local both, n = {}, 0
+    for _, key in ipairs(spec.both) do both[key] = true end
+    local function edge(key, down)
+        assert(both[key], key)
+        spec.press(key, down)
+        n = n + 1
+        local event = last.guestpad
+        assert(event.id == "chat" and event.k == key and event.down == down and event.n == n)
+        assert(holder == "pad:chat")
+    end
+    for _, pair in ipairs({{"PADLSHOULDER", "PAD3"}, {"PADRSHOULDER", "PAD2"}, {"PAD4", "PAD1"}}) do
+        edge(pair[1], true)
+        edge(pair[2], true)
+        edge(pair[1], false)
+        edge(pair[2], false)
+    end
+    spec.press("PADDUP")
+    assert(last.guestpad.k == "PADDUP" and last.guestpad.down == nil and last.guestpad.n == n + 1)
     assert(WC.questGuests.free("chat"))
     assert(WC.questGuests.hold("map") and spec.both == nil)
     assert(WC.questGuests.free("map"))

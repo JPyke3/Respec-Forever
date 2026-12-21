@@ -166,7 +166,7 @@ struct Visit {
     controller: bool,
     data: Option<SystemTime>,
     owner: Option<(SystemTime, Owner)>,
-    seen: i64,
+    seen: Option<i64>,
     presses: VecDeque<PadEvent>,
     collections: collections::Feed,
     macros: macros::Feed,
@@ -188,17 +188,51 @@ struct Pending {
 }
 
 impl Visit {
+    fn interrupt_chat(&mut self) {
+        self.presses.clear();
+        self.presses.push_back(PadEvent::ChatInterrupted);
+    }
+
+    fn chat_press(&mut self, doc: &Map<String, Value>) {
+        if !self.controller || !self.confirmed || self.leaving.is_some() {
+            return;
+        }
+        let Some(n) = doc.get("n").and_then(Value::as_i64).filter(|n| *n > 0) else {
+            return self.interrupt_chat();
+        };
+        if self.seen.is_some_and(|last| n <= last) {
+            return;
+        }
+        let gap = self.seen.replace(n).is_some_and(|last| n != last + 1);
+        let key = doc
+            .get("k")
+            .and_then(Value::as_str)
+            .and_then(PadPress::parse);
+        let event = match (key, doc.get("down")) {
+            (Some(press), Some(Value::Bool(down))) if press.chat_edge() => {
+                PadEvent::ChatEdge(press, *down)
+            }
+            (Some(press), None) if !press.chat_edge() => PadEvent::Press(press),
+            _ => return self.interrupt_chat(),
+        };
+        if gap || self.presses.len() >= 16 {
+            return self.interrupt_chat();
+        }
+        self.presses.push_back(event);
+    }
+
     fn press(&mut self, count: i64, event: Option<PadEvent>) {
         if let Some(event) = event
             && self.confirmed
             && self.leaving.is_none()
-            && count > self.seen
+            && count > 0
+            && self.seen.is_none_or(|last| count > last)
             && self
                 .owner
                 .is_some_and(|(_, owner)| matches!(owner, Owner::Held | Owner::HeldInCombat))
         {
             self.controller = true;
-            self.seen = count;
+            self.seen = Some(count);
             if self.presses.len() < 16 {
                 self.presses.push_back(event);
             }
@@ -299,10 +333,12 @@ impl Book {
                     Owner::Away
                 };
                 if !matches!(owner, Owner::Held | Owner::HeldInCombat) {
-                    v.presses.clear();
                     v.cancel_macro_text(&mut self.status);
                     if v.page == Page::Chat {
+                        v.interrupt_chat();
                         self.chat.cancel();
+                    } else {
+                        v.presses.clear();
                     }
                 }
                 if v.page == Page::Chat {
@@ -317,25 +353,19 @@ impl Book {
                     && doc.get("op").is_some_and(|op| op == "hold") =>
             {
                 v.confirmed = doc.get("ok").is_some_and(|ok| ok == true);
+                if !v.confirmed {
+                    v.interrupt_chat();
+                }
             }
             Some("guestpad")
                 if v.page == Page::Chat && doc.get("id").is_some_and(|id| id == "chat") =>
             {
                 if doc.contains_key("lost") {
                     v.controller = false;
-                    v.presses.clear();
+                    v.interrupt_chat();
                     self.chat.cancel();
-                } else if v.controller
-                    && let Some(count) = doc.get("n").and_then(Value::as_i64)
-                {
-                    let event = match doc.get("k").and_then(Value::as_str) {
-                        Some("PAD3") => doc
-                            .get("down")
-                            .and_then(Value::as_bool)
-                            .map(PadEvent::FaceLeftEdge),
-                        key => key.and_then(PadPress::parse).map(PadEvent::Press),
-                    };
-                    v.press(count, event);
+                } else {
+                    v.chat_press(doc);
                 }
             }
             Some("spellsctl") if v.page == Page::Legacy => {
@@ -697,7 +727,7 @@ impl InputControls {
                 leaving: None,
                 data: None,
                 owner: None,
-                seen: 0,
+                seen: None,
                 presses: VecDeque::new(),
                 collections: Default::default(),
                 macros: Default::default(),
