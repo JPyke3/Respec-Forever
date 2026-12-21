@@ -4,7 +4,7 @@ rust=1.100.1
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y --no-install-recommends \
-    curl ca-certificates git build-essential pkg-config squashfs-tools zlib1g-dev \
+    cmake curl ca-certificates git build-essential pkg-config squashfs-tools zlib1g-dev \
     python3-pil clang llvm lld luajit xz-utils libglib2.0-dev libxkbcommon-dev \
     libgdk-pixbuf-2.0-dev libfontconfig1-dev xvfb xauth xdotool imagemagick \
     dbus-x11 fonts-dejavu libx11-xcb1 libxkbcommon-x11-0 libxcursor1 libxi6 \

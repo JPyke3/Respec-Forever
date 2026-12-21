@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+session=.agents/skills/verify-armada/scripts/session
+export ARMADA_BINARY=${ARMADA_BINARY:-/build/release/respec}
+export ICED_BACKEND=tiny-skia XDG_STATE_HOME=${XDG_STATE_HOME:-$PWD/dist/verification}
+unset DSF_WHISPER_MODEL
+if [[ $# == 1 ]]; then
+    export SPEECH_SAMPLE
+    SPEECH_SAMPLE=$(realpath "$1")
+    fixture=$(mktemp -d)
+    trap 'rm -rf "$fixture"' EXIT
+    export PATH="$fixture:$PATH" SPEECH_FIXTURE="$fixture"
+    cat > "$fixture/pw-record" <<'PY'
+#!/usr/bin/python3
+import os, shutil, signal, sys
+signal.signal(signal.SIGINT, lambda *_: sys.exit(0))
+shutil.copyfile(os.environ["SPEECH_SAMPLE"], sys.argv[-1])
+signal.pause()
+PY
+    chmod +x "$fixture/pw-record"
+    "$session" launcher-forever "$0" run launcher
+    "$session" companion "$0" run chat
+    exit
+fi
+[[ ${1:-} == run && -n ${SPEECH_FIXTURE:-} ]] || {
+    echo "Usage: $0 SAMPLE-16KHZ-MONO.wav" >&2
+    exit 2
+}
+armada-ui doctor
+xdotool windowfocus "$(armada-ui window)"
+model="$XDG_DATA_HOME/ds-forever-armada/speech/ggml-base.en-q5_1.bin"
+capture() {
+    sleep 2
+    armada-ui snapshot "$1"
+}
+if [[ $2 == launcher ]]; then
+    sleep 5
+    xdotool key --delay 250 Left Down Down Down Down
+    capture settings
+    xdotool key --delay 300 Escape Right Up Up
+    capture addons
+    xdotool key Return
+    capture download
+    xdotool key Return
+    capture downloading
+    for i in {1..120}; do
+        [[ -f $model ]] && break
+        sleep 1
+    done
+    capture installed
+    sha256sum "$model"
+    cp "$model" "$SPEECH_FIXTURE/model"
+else
+    mkdir -p "$(dirname "$model")"
+    cp "$SPEECH_FIXTURE/model" "$model"
+    cp .agents/skills/verify-armada/fixtures/world.log "$ARMADA_GAME_FLAVOR/Logs/General.log"
+    sleep 3
+    xdotool key alt+Left
+    capture chat
+    xdotool keydown F5
+    capture listening
+    xdotool keyup F5
+    sleep .25
+    armada-ui snapshot transcribing
+    sleep 3
+    capture review
+    xdotool key Escape
+    capture cancelled
+fi

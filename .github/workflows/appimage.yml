@@ -6,14 +6,26 @@ permissions:
   contents: read
 
 jobs:
+  hexagon:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y g++-aarch64-linux-gnu
+      - run: armada/build-whisper.sh npu hexagon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: whisper-hexagon
+          path: npu/
+          retention-days: 1
   build:
+    needs: hexagon
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y squashfs-tools zlib1g-dev python3-pil clang llvm lld luajit \
+          sudo apt-get install -y cmake squashfs-tools zlib1g-dev python3-pil clang llvm lld luajit \
             libglib2.0-dev libxkbcommon-dev libgdk-pixbuf-2.0-dev libfontconfig1-dev
       - name: Test
         run: |
@@ -37,6 +49,7 @@ jobs:
           luajit armada/tests/home-target.lua
           luajit armada/tests/top-cast.lua
           luajit armada/tests/quest-navigation.lua
+          luajit armada/tests/respec-voice.lua
           luajit armada/tests/auction.lua
           clang -std=c11 -Wall -Wextra -Werror armada/touch/test_post.c -o "$RUNNER_TEMP/test-post"
           "$RUNNER_TEMP/test-post"
@@ -47,7 +60,13 @@ jobs:
           cargo test --locked --manifest-path armada/Cargo.toml
           cargo test --locked --manifest-path armada/Cargo.toml -p iced_wgpu --lib image::raster
           cargo build --locked --release --manifest-path armada/Cargo.toml
+      - uses: actions/download-artifact@v4
+        with:
+          name: whisper-hexagon
+          path: npu
       - name: Build
+        env:
+          APPIMAGE_WHISPER_NPU_DIR: ${{ github.workspace }}/npu
         run: |
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
             export APPIMAGE_RELEASE_TAG="$GITHUB_REF_NAME"

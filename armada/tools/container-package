@@ -11,6 +11,14 @@ case ${1:-release} in
 esac
 cargo build --locked --manifest-path armada/Cargo.toml "${options[@]}"
 export APPIMAGE_RUST_BINARY="/build/$profile/respec"
+export APPIMAGE_WHISPER_DIR=/build/speech
+if ! sha256sum --check --status /build/speech.inputs 2>/dev/null || [[ ! -x $APPIMAGE_WHISPER_DIR/whisper-cli ]]; then
+    armada/build-whisper.sh "$APPIMAGE_WHISPER_DIR"
+    sha256sum armada/build-whisper.sh >/build/speech.inputs
+fi
+if [[ -x dist/whisper-hexagon/whisper-npu ]]; then
+    export APPIMAGE_WHISPER_NPU_DIR="$PWD/dist/whisper-hexagon"
+fi
 export APPIMAGE_TOUCH_HELPER=/build/post.exe
 export APPIMAGE_SESSION_HELPER=/build/wow-session-bridge.exe
 export APPIMAGE_CASC_HELPER=/build/respec-casc-read

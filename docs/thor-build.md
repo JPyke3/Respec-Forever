@@ -67,3 +67,18 @@ The [Wine bridge checks](../armada/battlenet/bridge/README.md#build-and-checks) 
 - If the wrapper reports a different checkout, run `export RESPEC_CONTAINER=respec-other` before the commands above. Each name owns a separate cache and checkout mount.
 - If a download fails, rerun the command. To refresh a damaged runtime cache, run `armada/tools/container rm -f /build/runtime-aarch64 /build/runtime-aarch64.LICENSE` and package again.
 - To deliberately discard the container and its caches, stop it and run `podman rm respec-pregame`. The checkout and `dist/` remain on the host.
+
+## Verify speech typing
+
+The release workflow builds the Hexagon helper on x86-64 Linux with the Qualcomm SDK. For a local build, run `armada/build-whisper.sh dist/whisper-hexagon hexagon` on x86-64 Linux with CMake and `g++-aarch64-linux-gnu`. Copy that directory to `dist/whisper-hexagon` on the Thor before running `armada/tools/container package`. Without it, local packages use the CPU recognizer.
+
+To replay dictation with a 16 kHz mono WAV, put the clip in `dist/speech.wav` and run the following after packaging.
+
+```sh
+armada/tools/container bash -ec '
+    export PATH=/build/speech:$PATH
+    armada/tools/verify-speech dist/speech.wav
+'
+```
+
+This downloads the English model into a disposable profile. It uses the clip in place of the microphone and runs Whisper locally. Check the two printed evidence folders for the download, listening, draft and cancellation screens. The private display and container do not exercise live WoW input or the NPU.

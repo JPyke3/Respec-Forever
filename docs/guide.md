@@ -152,7 +152,17 @@ Open **Chat** or **Bags** from the Start ring. Home also offers a Chat shortcut 
 
 When you press **Send**, the add-on writes the message text and destination to the local game log (`Logs/General.log`) so Respec can check them before delivery. The record can remain even if sending fails. Review the log before sharing it.
 
-For optional offline dictation, install PipeWire’s `pw-record` and whisper.cpp’s `whisper-cli` on your path. Set `DSF_WHISPER_MODEL` to the absolute path of a local multilingual Whisper model. Hold **Hold to Talk** while speaking, then release it to transcribe. Review the draft before sending. Escape cancels recording. Respec removes the temporary audio and transcript when dictation finishes or you cancel.
+### Speech typing
+
+Before you play, open **Add-ons → Respec Voice → Download English model (60 MB)**. **Settings → Speech typing** opens the same controls. Respec verifies Whisper base.en and turns on dictation. Choose **Off** to keep the model for later. The AppImage includes the recognizer. Your system needs PipeWire’s `pw-record`.
+
+**In WoW**, hold the microphone and release to put the words in the chat box. Right-drag to move the microphone. To use a key or gamepad button, assign **Respec Voice → Hold to Talk** in WoW’s Key Bindings. This works with Respec enhancements on or off. Changes to the add-on take effect at Play. Leaving chat cancels dictation.
+
+**In companion Chat**, choose a destination beside **Hold to Talk**. Hold the left face button shown in Chat (Y on Nintendo layouts, X on Xbox layouts), **F5** with the companion focused, or the button on screen. Release to review the draft. Correct names before sending. **Back**, **Escape** or **Cancel** discards the recording or restores the previous draft.
+
+Audio stays on your device. Respec removes temporary recordings and transcripts after use. On compatible Snapdragon handhelds the Hexagon build tries the NPU and retries on the CPU if it fails. To use a local multilingual model instead, set `DSF_WHISPER_MODEL` to its absolute path. This overrides the launcher setting.
+
+### Steam shortcut settings
 
 Use Steam’s **Performance Overlay Level** to show MangoHud. For the operating system’s per-game tweaks, including Auto HDR, set the shortcut’s **Launch Options** to `/usr/libexec/armada/armada-game-launch %command%` and choose the HDR mode in Armada Control.
 
