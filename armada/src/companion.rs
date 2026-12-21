@@ -1861,7 +1861,7 @@ impl Companion {
             chat.game_words(&self.log.world.fields);
         }
         let before = chat.preferences().talk.clone();
-        chat.sync(self.controls.as_mut());
+        let chat_focus = chat.sync(self.controls.as_mut()).map(Message::Room);
         if chat.preferences().talk != before {
             self.settings.bottom.save_chat(chat.preferences());
         }
@@ -2288,6 +2288,7 @@ impl Companion {
                 .chain(dungeon_focus)
                 .chain(transition)
                 .chain(navigation),
+            chat_focus,
             modal_scroll,
             self.refresh_tip(),
             sheet_focus,

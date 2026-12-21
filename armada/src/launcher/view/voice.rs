@@ -159,7 +159,7 @@ pub(super) fn help(launcher: &Launcher, page: VoicePage) -> (String, bool) {
             format!(
                 "{status}\n{}",
                 tr(
-                    "Hold LB + X for live dictation. Say “slash wave” for /wave. Release to review. A sends. B goes back."
+                    "By default, hold the left bumper, then the left face button. Say “slash wave” for /wave. Release both to review."
                 )
             )
         }
