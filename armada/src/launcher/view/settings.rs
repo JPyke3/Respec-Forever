@@ -334,7 +334,7 @@ fn speech_help(download: &SpeechDownload) -> String {
     };
     let help = match model {
         Status::Ready | Status::Custom => {
-            "Hold the left face button while playing. Speak when you see Listening, then release to draft."
+            "Hold LB + X. Speak when Listening appears. Release both and review. A sends. B goes back. Remap in WoW under Options > AddOns > Respec Voice."
         }
         _ => VOICE_HELP,
     };

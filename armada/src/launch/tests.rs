@@ -1486,7 +1486,12 @@ fn voice_installs_and_parks_independently_of_the_companion() {
     ] {
         prepare(full, enabled).unwrap();
         assert_eq!(quests.is_file(), full);
-        for file in ["Voice.lua", "Bindings.xml", "RespecVoice.toc"] {
+        for file in [
+            "Controller.lua",
+            "Voice.lua",
+            "Bindings.xml",
+            "RespecVoice.toc",
+        ] {
             assert_eq!(voice.join(file).is_file(), enabled);
         }
         if enabled {

@@ -1,4 +1,4 @@
-local addonName = ...
+local addonName, voice = ...
 
 BINDING_HEADER_RESPECVOICE = "Respec Voice"
 BINDING_NAME_RESPECVOICE_HOLD = "Hold to Talk"
@@ -6,13 +6,24 @@ BINDING_NAME_RESPECVOICE_HOLD = "Hold to Talk"
 local HOLD_SECONDS = 30
 local PROCESS_SECONDS = 75
 local CHAR_QUIET_SECONDS = 0.25
-local WEST_BUTTON = "PAD3"
 local GAMEPLAY_HOLD_SECONDS = 0.45
 local OPEN_SECONDS = 2
 local OPEN_HINT = "Open chat and hold again"
-local WEST_HELP = "During gameplay, hold the left face button alone until Listening appears. Release to draft in chat. "
-    .. "Tap for the usual action. A hold can also trigger it. If the button opens Chat Channels, use the microphone in chat. "
-    .. "A custom Hold to Talk binding overrides this shortcut."
+local SHORTCUT_HELP = "For combinations, press the shoulder first. Hold until Listening appears, then speak. "
+    .. "Release to draft. Check the text and destination before you press A to send. B goes back. "
+    .. "WoW can also trigger the slot's usual action. "
+    .. "A custom Hold to Talk binding overrides this shortcut in gameplay and chat."
+local DEFAULT, OFF = 1, 8
+local shortcutsById = {
+    [DEFAULT] = { shoulder = "PADLSHOULDER", face = "PAD3", label = "LB + X" },
+    [2] = { shoulder = "PADLSHOULDER", face = "PAD4", label = "LB + Y" },
+    [3] = { shoulder = "PADLSHOULDER", face = "PAD2", label = "LB + B" },
+    [4] = { shoulder = "PADRSHOULDER", face = "PAD3", label = "RB + X" },
+    [5] = { shoulder = "PADRSHOULDER", face = "PAD4", label = "RB + Y" },
+    [6] = { shoulder = "PADRSHOULDER", face = "PAD2", label = "RB + B" },
+    [7] = { face = "PAD3", label = "X alone" },
+    [OFF] = { label = "Off" },
+}
 local PAD = "RespecVoice pad " .. string.rep("x", 500)
 local PAD_LINES = math.ceil(61440 / (500 + 29))
 
@@ -41,7 +52,7 @@ backdrop:SetColorTexture(0.07, 0.06, 0.09, 0.96)
 local caption = badge:CreateFontString(nil, "ARTWORK", "GameFontNormal")
 caption:SetPoint("CENTER")
 
-local held, session, noticeUntil, westArmed
+local session, noticeUntil, armed
 local preferences, inWorld
 local lastId = 0
 local watched = setmetatable({}, { __mode = "k" })
@@ -69,9 +80,13 @@ local function emit(id, action)
     return true
 end
 
+local function listening()
+    return session and session.phase == "listening"
+end
+
 local function cancel(message)
-    if held and held.west then held = nil end
     if not session then return end
+    if session.shortcut then voice.showWing(nil) end
     local id = session.id
     session = nil
     if not emit(id, "cancel") then message = "Voice unavailable" end
@@ -82,9 +97,11 @@ local function cancel(message)
     end
 end
 
-local function resetWest()
-    westArmed = nil
-    if (held and held.west) or (session and session.phase == "opening") then cancel() end
+local function resetShortcut()
+    armed = nil
+    voice.showWing(nil)
+    voice.showReview(nil)
+    if session and session.shortcut and session.phase ~= "processing" then cancel() end
 end
 
 local function focused(box)
@@ -103,7 +120,8 @@ local function cancelForBox(box)
 end
 
 local function leaveBox(box)
-    if westArmed and westArmed.box == box then westArmed = nil end
+    if armed and armed.box == box then armed = nil end
+    voice.showReview(nil)
     cancelForBox(box)
 end
 
@@ -139,15 +157,49 @@ local function watch(box)
     return watched[box]
 end
 
-local function begin(control, key, west)
-    if not west then resetWest() end
-    if held or not controller:IsVisible() then return end
-    cancel()
-    held = { control = control, key = key, west = west }
+local windows = {
+    "LootFrame", "GossipFrame", "QuestFrame", "MerchantFrame", "TaxiFrame", "BankFrame", "MailFrame", "TradeFrame",
+    "ClassTrainerFrame", "GameMenuFrame", "StaticPopup1", "StaticPopup2", "StaticPopup3", "StaticPopup4",
+    "ReadyCheckFrame", "GroupLootFrame1", "GamepadRadial",
+}
+local panelSlots = { "left", "center", "right", "doublewide", "fullscreen" }
+local function competingUI(chatFrame)
+    local capture = WowCompanion and WowCompanion.capture
+    if capture and capture.state and capture.state().holder then return true end
+    local manager = GamepadMode and GamepadMode.FrameControlsManager
+    if manager and manager.shownFrames then
+        for _, frame in ipairs(manager.shownFrames) do
+            if frame ~= chatFrame and frame:IsShown() then return true end
+        end
+    end
+    for _, slot in ipairs(panelSlots) do
+        local panel = GetUIPanel and GetUIPanel(slot)
+        if panel and panel:IsShown() then return true end
+    end
+    for _, name in ipairs(windows) do
+        local frame = _G[name]
+        if frame and frame:IsShown() then return true end
+    end
+end
 
-    local ok, box = true, west and west.box
-    if not west then ok, box = pcall(focusedChat) end
-    if not ok or (not west and not box) then
+local function gameplayAvailable(box)
+    if not inWorld or (WorldFrame and not WorldFrame:IsVisible()) then return false end
+    if GetCurrentKeyBoardFocus() ~= box then return false end
+    local ok, blocked = pcall(competingUI, box and box.chatFrame)
+    return ok and not blocked
+end
+
+local function begin(control, key, shortcut)
+    if not controller:IsVisible() then return end
+    if listening() and not session.shortcut then return end
+    armed = nil
+    if not shortcut then voice.showWing(nil) end
+    voice.showReview(nil)
+    cancel()
+
+    local ok, box = true, shortcut and shortcut.box
+    if not shortcut then ok, box = pcall(focusedChat) end
+    if not ok or (not shortcut and not box and (control ~= "binding" or not gameplayAvailable())) then
         show("Open game chat, then hold to talk", 0.37, 0.15, 0.18, 2)
         return
     end
@@ -158,7 +210,10 @@ local function begin(control, key, west)
     end
     local now = GetTime()
     lastId = math.max(lastId + 1, math.floor(now * 1000))
-    session = { id = lastId, box = box, phase = "listening", deadline = now + HOLD_SECONDS }
+    session = {
+        id = lastId, box = box, phase = "listening", deadline = now + HOLD_SECONDS,
+        control = control, key = key, shortcut = shortcut,
+    }
     local flushed, wrote = emit(lastId, "down")
     if flushed then
         show("Listening", 0.57, 0.16, 0.24)
@@ -185,20 +240,16 @@ local function slashOpensChat()
 end
 
 local function release(control)
-    if not held or held.control ~= control then return end
-    local west = held.west
-    held = nil
-    if not session then return end
+    if not listening() or session.control ~= control then return end
     if GetTime() >= session.deadline then
         cancel("Hold timed out")
     elseif not session.box then
         local ok, bound = pcall(slashOpensChat)
-        if not ok or not bound then
+        if not ok or not bound or not gameplayAvailable() then
             cancel(OPEN_HINT)
         elseif emit(session.id, "open") then
             session.phase = "opening"
             session.deadline = GetTime() + OPEN_SECONDS
-            session.west = west
             show("Opening chat", 0.30, 0.24, 0.48)
         else
             cancel("Voice unavailable")
@@ -210,41 +261,23 @@ local function release(control)
     end
 end
 
-local windows = {
-    "LootFrame", "GossipFrame", "QuestFrame", "MerchantFrame", "TaxiFrame", "BankFrame", "MailFrame", "TradeFrame",
-    "ClassTrainerFrame", "GameMenuFrame", "StaticPopup1", "StaticPopup2", "StaticPopup3", "StaticPopup4",
-    "ReadyCheckFrame", "GroupLootFrame1", "GamepadRadial",
-}
-local panelSlots = { "left", "center", "right", "doublewide", "fullscreen" }
-local function competingUI(chatFrame)
-    local capture = WowCompanion and WowCompanion.capture
-    if capture and capture.state and capture.state().holder then return true end
-    local manager = GamepadMode and GamepadMode.FrameControlsManager
-    if manager and manager.shownFrames then
-        for _, frame in ipairs(manager.shownFrames) do
-            if frame ~= chatFrame and frame:IsShown() then return true end
-        end
-    end
-    for _, slot in ipairs(panelSlots) do
-        local panel = GetUIPanel and GetUIPanel(slot)
-        if panel and panel:IsShown() then return true end
-    end
-    for _, name in ipairs(windows) do
-        local frame = _G[name]
-        if frame and frame:IsShown() then return true end
-    end
+local function buttonIndex(binding)
+    local index = C_GamePad.ButtonBindingToIndex(binding)
+    if type(index) == "number" and index >= 0 and index % 1 == 0 then return index + 1 end
 end
 
-local function sampleWest(opening)
+local function otherModifiersDown()
+    return IsAltKeyDown() or IsShiftKeyDown() or (IsMetaKeyDown and IsMetaKeyDown())
+end
+
+local function sampleShortcut()
+    local preset = shortcutsById[preferences.shortcut]
+    local primary, secondary = GetBindingKey("RESPECVOICE_HOLD")
+    if primary or secondary or not preset.face then return end
     local focus = GetCurrentKeyBoardFocus()
     local box = focus and focusedChat()
     if focus and not box then return end
-    local gameplay = not box or opening
-    if gameplay and (not inWorld or WorldFrame and not WorldFrame:IsVisible()) then return end
-
-    local primary, secondary = GetBindingKey("RESPECVOICE_HOLD")
-    if primary ~= nil or secondary ~= nil then return end
-    if IsAltKeyDown() or IsControlKeyDown() or IsShiftKeyDown() or (IsMetaKeyDown and IsMetaKeyDown()) then return end
+    if not box and (not inWorld or WorldFrame and not WorldFrame:IsVisible()) then return end
 
     local gamePad = C_GamePad
     if not gamePad then return end
@@ -252,30 +285,49 @@ local function sampleWest(opening)
     if type(gamePad.GetActiveDeviceID) == "function" then device = gamePad.GetActiveDeviceID() end
     if device == nil then device = gamePad.GetCombinedDeviceID() end
     if type(device) ~= "number" or device < 0 or device % 1 ~= 0 then return end
-    local index = gamePad.ButtonBindingToIndex(WEST_BUTTON)
-    if type(index) ~= "number" or index < 0 or index % 1 ~= 0 then return end
-    index = index + 1
+    local faceIndex = buttonIndex(preset.face)
+    local shoulderIndex = preset.shoulder and buttonIndex(preset.shoulder)
+    if not faceIndex or preset.shoulder and (not shoulderIndex or shoulderIndex == faceIndex) then return end
     local state = gamePad.GetDeviceMappedState(device)
     local buttons = state and state.buttons
     if type(buttons) ~= "table" then return end
-    local westDown = buttons[index]
-    if westDown ~= true and westDown ~= false then return end
-    if westDown and (GetCVar("GamePadEmulateAlt") == WEST_BUTTON
-        or GetCVar("GamePadEmulateCtrl") == WEST_BUTTON
-        or GetCVar("GamePadEmulateShift") == WEST_BUTTON) then
-        return
-    end
+    local faceDown = buttons[faceIndex]
+    local shoulderDown = shoulderIndex and buttons[shoulderIndex]
+    if type(faceDown) ~= "boolean" or shoulderIndex and type(shoulderDown) ~= "boolean" then return end
     for i, down in pairs(buttons) do
-        if i ~= index and down ~= false then return end
+        if i ~= faceIndex and i ~= shoulderIndex and down ~= false then return end
     end
-    if gameplay and (opening or held or westArmed and westDown) and competingUI(box and box.chatFrame) then return end
-    return box, device, index, westDown == true
+
+    if otherModifiersDown() then return end
+    if IsControlKeyDown() and not (shoulderDown and GetCVar("GamePadEmulateCtrl") == preset.shoulder) then return end
+    if faceDown and (GetCVar("GamePadEmulateAlt") == preset.face
+        or GetCVar("GamePadEmulateCtrl") == preset.face
+        or GetCVar("GamePadEmulateShift") == preset.face) then return end
+
+    local input = "neutral"
+    if faceDown then
+        input = (not shoulderIndex or shoulderDown) and "pressed" or "face"
+    elseif shoulderDown then
+        input = "shoulder"
+    end
+    if not box and input ~= "neutral" and (armed or listening()) and competingUI() then return end
+    return input, box, device, faceIndex, shoulderIndex
+end
+
+local function samePad(scope, device, faceIndex, shoulderIndex)
+    return scope.device == device and scope.face == faceIndex and scope.shoulder == shoulderIndex
 end
 
 local function prepareChat(request)
     if GetTime() >= request.deadline or not slashOpensChat() then return end
-    local box, device, index, down = sampleWest(true)
-    if device ~= request.west.device or index ~= request.west.index or down then return end
+    local box = focusedChat()
+    if not gameplayAvailable(box) then return end
+    if request.shortcut then
+        local input, _, device, faceIndex, shoulderIndex = sampleShortcut()
+        if input ~= "neutral" or not samePad(request.shortcut, device, faceIndex, shoulderIndex) then return end
+    elseif IsControlKeyDown() or otherModifiersDown() then
+        return
+    end
     if request.box and request.box ~= box then return end
     if not box then return "waiting" end
     if not watch(box) then return end
@@ -292,37 +344,47 @@ local function prepareChat(request)
     return request.slash == "cleared" and "ready" or "waiting"
 end
 
-local function pollWest()
-    if held and not held.west then return end
-    local ok, box, device, index, down = pcall(sampleWest)
-    if not ok or not device then
-        resetWest()
+local function pollShortcut()
+    local recording = listening()
+    if recording and not session.shortcut then return end
+    local scope = recording and session.shortcut or armed
+    local ok, input, box, device, faceIndex, shoulderIndex = pcall(sampleShortcut)
+    local same = scope and scope.box == box and samePad(scope, device, faceIndex, shoulderIndex)
+    if not ok or not input or (not same and (recording or input ~= "neutral")) then
+        armed = nil
+        voice.showWing(nil)
+        if recording then cancel() end
         return
     end
 
-    local scope = held and held.west or westArmed
-    local sameScope = scope and box == scope.box and device == scope.device and index == scope.index
-    if held then
-        if not sameScope then
-            resetWest()
-        elseif not down then
-            release("west")
-            if session and box then westArmed = scope end
+    local onWing = not box and shoulderIndex and (input == "shoulder" or input == "pressed")
+    voice.showWing(onWing and shortcutsById[preferences.shortcut] or nil, recording)
+    if recording then
+        if input == "neutral" then
+            release("shortcut")
+            if session and box then armed = scope end
+        elseif session.remaining and session.remaining ~= input then
+            cancel()
+        elseif input ~= "pressed" then
+            session.remaining = input
         end
-    elseif not down then
-        if sameScope then
+    elseif input == "neutral" then
+        if same then
             scope.readyAt = nil
+        elseif not box or watch(box) then
+            armed = { box = box, device = device, face = faceIndex, shoulder = shoulderIndex }
         else
-            westArmed = (not box or watch(box)) and { box = box, device = device, index = index } or nil
+            armed = nil
         end
-    elseif not sameScope then
-        westArmed = nil
+    elseif input == "face" then
+        armed = nil
+    elseif input == "shoulder" then
+        scope.readyAt = nil
     elseif not box and not scope.readyAt then
         scope.readyAt = GetTime() + GAMEPLAY_HOLD_SECONDS
     elseif box or GetTime() >= scope.readyAt then
-        westArmed = nil
-        begin("west", nil, scope)
-        if not session then held = nil end
+        begin("shortcut", nil, scope)
+        if not session then voice.showWing(nil) end
     end
 end
 
@@ -334,6 +396,21 @@ local function physicalKey(binding)
     end
     local ok, down = pcall(IsKeyDown, binding, true)
     if ok and down == true then return binding end
+end
+
+local function bindingReleased(key, keyUp)
+    if not key then return keyUp end
+    local ok, down = pcall(IsKeyDown, key, true)
+    if ok then return not down end
+    return keyUp
+end
+
+local function checkBinding(keyUp)
+    if not listening() or session.control ~= "binding" then return end
+    session.keyUp = session.keyUp or bindingReleased(session.key, keyUp)
+    if not session.keyUp then return end
+    if not session.box and (IsControlKeyDown() or otherModifiersDown()) then return end
+    release("binding")
 end
 
 local function tick()
@@ -348,32 +425,31 @@ local function tick()
         end
         return
     end
-    if preferences.holdLeftFaceButton then pollWest() end
+    if preferences.shortcut ~= OFF then pollShortcut() end
     local now = (session or noticeUntil) and GetTime()
     if session then
-        if session.box and not focused(session.box) then
+        if not session.box and not session.shortcut and not gameplayAvailable() then
+            cancel()
+        elseif session.box and not focused(session.box) then
             cancel()
         elseif session.quietUntil and now >= session.quietUntil then
+            if session.box:GetText() ~= "" then voice.showReview(session.box) end
             session = nil
             show()
         elseif now >= session.deadline then
             cancel(session.phase == "listening" and "Hold timed out" or "No voice result")
         end
     end
-    if held and held.key then
-        -- A focused edit box can consume the binding's ordinary key-up.
-        local ok, down = pcall(IsKeyDown, held.key, true)
-        if ok and down ~= true then release("binding") end
-    end
+    checkBinding()
     if noticeUntil and now >= noticeUntil then show() end
 end
 
 function RespecVoice_Hold(keystate)
-    if keystate == "down" and (not held or held.west) then
+    if keystate == "down" then
         local primary, secondary = GetBindingKey("RESPECVOICE_HOLD")
         begin("binding", physicalKey(primary) or physicalKey(secondary))
     elseif keystate == "up" then
-        release("binding")
+        checkBinding(true)
     end
 end
 
@@ -388,7 +464,7 @@ local function mouseUp(mouseButton)
 end
 button:SetScript("OnMouseUp", function(_, mouseButton) mouseUp(mouseButton) end)
 button:SetScript("OnDragStart", function(self)
-    if not held then self:StartMoving() end
+    if not listening() then self:StartMoving() end
 end)
 button:SetScript("OnDragStop", function(self)
     self:StopMovingOrSizing()
@@ -398,14 +474,17 @@ button:SetScript("OnEnter", function(self)
     GameTooltip:SetOwner(self, "ANCHOR_TOPRIGHT")
     GameTooltip:SetText("Respec Voice")
     GameTooltip:AddLine("With chat focused, hold the microphone for live captions. Release to draft.", 1, 1, 1, true)
-    if preferences and preferences.holdLeftFaceButton then GameTooltip:AddLine(WEST_HELP, 1, 1, 1, true) end
+    if preferences then
+        local binding = GetBindingKey("RESPECVOICE_HOLD")
+        GameTooltip:AddLine("Hold to talk · " .. (binding or shortcutsById[preferences.shortcut].label), 1, 1, 1)
+        GameTooltip:AddLine(SHORTCUT_HELP, 1, 1, 1, true)
+    end
     GameTooltip:AddLine("Right-drag to move. Bind Hold to Talk in Key Bindings.", 1, 1, 1, true)
     GameTooltip:Show()
 end)
 button:SetScript("OnLeave", function() GameTooltip:Hide() end)
 local function stop()
-    westArmed = nil
-    held = nil
+    resetShortcut()
     cancel()
 end
 
@@ -413,7 +492,10 @@ local function loadPreferences()
     if type(RespecVoiceDB) ~= "table" then RespecVoiceDB = {} end
     preferences = RespecVoiceDB
     if type(preferences.showMicrophoneButton) ~= "boolean" then preferences.showMicrophoneButton = true end
-    if type(preferences.holdLeftFaceButton) ~= "boolean" then preferences.holdLeftFaceButton = true end
+    if not shortcutsById[preferences.shortcut] then
+        preferences.shortcut = preferences.holdLeftFaceButton == false and OFF or DEFAULT
+    end
+    preferences.holdLeftFaceButton = nil
     button:SetShown(preferences.showMicrophoneButton)
 
     local settings = Settings
@@ -423,19 +505,27 @@ local function loadPreferences()
         return
     end
 
-    local category = settings.RegisterVerticalLayoutCategory("Respec Voice")
+    local category, layout = settings.RegisterVerticalLayoutCategory("Respec Voice")
     local showMic = settings.RegisterAddOnSetting(category, "RespecVoice_ShowMicrophoneButton",
         "showMicrophoneButton", preferences, settings.VarType.Boolean, "Show microphone button", settings.Default.True)
     showMic:SetValueChangedCallback(function(_, value) button:SetShown(value) end)
     settings.CreateCheckbox(category, showMic,
         "Show the movable microphone button. Open game chat and keep it focused while holding to talk.")
 
-    local holdLeft = settings.RegisterAddOnSetting(category, "RespecVoice_HoldLeftFaceButton",
-        "holdLeftFaceButton", preferences, settings.VarType.Boolean, "Hold left face button to talk", settings.Default.True)
-    holdLeft:SetValueChangedCallback(function(_, value)
-        if not value then resetWest() end
-    end)
-    settings.CreateCheckbox(category, holdLeft, WEST_HELP)
+    if settings.VarType.Number and settings.CreateSlider and settings.CreateSliderOptions
+        and MinimalSliderWithSteppersMixin then
+        local shortcut = settings.RegisterAddOnSetting(category, "RespecVoice_Shortcut",
+            "shortcut", preferences, settings.VarType.Number, "Hold to talk", DEFAULT)
+        shortcut:SetValueChangedCallback(resetShortcut)
+        local options = settings.CreateSliderOptions(1, #shortcutsById, 1)
+        options:SetLabelFormatter(MinimalSliderWithSteppersMixin.Label.Right, function(id)
+            return voice.shortcutLabel(shortcutsById[id])
+        end)
+        settings.CreateSlider(category, shortcut, options, SHORTCUT_HELP)
+    end
+    if layout and CreateSettingsListSectionHeaderInitializer then
+        layout:AddInitializer(CreateSettingsListSectionHeaderInitializer("Release to review      " .. voice.reviewActions(8)))
+    end
     settings.RegisterAddOnCategory(category)
 end
 
@@ -445,13 +535,13 @@ controller:RegisterEvent("GLOBAL_MOUSE_UP")
 controller:RegisterEvent("PLAYER_ENTERING_WORLD")
 controller:RegisterEvent("PLAYER_LEAVING_WORLD")
 controller:RegisterEvent("PLAYER_LOGOUT")
-local westEvents = {
+local inputEvents = {
     UPDATE_BINDINGS = true,
     GAME_PAD_CONNECTED = true,
     GAME_PAD_DISCONNECTED = true,
     GAME_PAD_CONFIGS_CHANGED = true,
 }
-for event in pairs(westEvents) do
+for event in pairs(inputEvents) do
     pcall(controller.RegisterEvent, controller, event)
 end
 controller:SetScript("OnEvent", function(self, event, arg)
@@ -463,8 +553,9 @@ controller:SetScript("OnEvent", function(self, event, arg)
         end
     elseif event == "GLOBAL_MOUSE_UP" then
         mouseUp(arg)
-    elseif westEvents[event] then
-        resetWest()
+    elseif inputEvents[event] then
+        resetShortcut()
+        if session and session.control == "binding" and session.phase ~= "processing" then cancel() end
     else
         inWorld = event == "PLAYER_ENTERING_WORLD"
         stop()

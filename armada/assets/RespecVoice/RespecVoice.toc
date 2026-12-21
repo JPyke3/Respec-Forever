@@ -5,4 +5,5 @@
 ## X-Respec-Voice: 1
 ## SavedVariables: RespecVoiceDB
 
+Controller.lua
 Voice.lua

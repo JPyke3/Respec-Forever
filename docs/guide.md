@@ -156,13 +156,13 @@ When you press **Send**, the add-on writes the message text and destination to t
 
 Before you play, open **Add-ons → Respec Voice → Download English model (60 MB)**. **Settings → Speech typing** opens the same controls. Respec verifies Whisper base.en and turns on dictation. Choose **Off** to keep the model for later. The AppImage includes the recognizer. Your system needs PipeWire’s `pw-record`.
 
-**In WoW**, hold the left face button by itself for about half a second while playing. That’s **X** on Xbox layouts and **Y** on Nintendo layouts. WoW may still trigger the button’s usual game action when you first press it. Speak when **Listening** appears. When you release the button, Respec Voice opens chat and puts your draft there.
+**In WoW**, the default gameplay shortcut is **LB + X**. Hold **LB**, then hold **X** (the left face button on Odin) for 450 ms. Holding the bumper shows the shortcut above the action bar. If the slot is free, a microphone marks it. Speak when **Listening** appears, then release both buttons to open chat and draft your message. Wait for the transcript to finish and check the full draft and destination. In WoW's gamepad chat, press **A** to send or **B** to go back and keep the draft.
 
-Respec Voice uses WoW’s default `/` binding to open chat. If you changed that binding, open chat yourself and hold the microphone. With chat already open, the left face button starts recording immediately if chat keeps focus. On some layouts the button opens Chat Channels instead. Use the microphone in that case.
+To change the gameplay shortcut, open **Options → AddOns → Respec Voice**. Highlight **Hold to talk** and use left or right on the D-pad. Pair **LB** or **RB** with **X**, **Y**, or **B**, or choose **X** alone or **Off**. WoW still receives the button presses, so the assigned targeting action can also fire. A custom **Respec Voice → Hold to Talk** binding in WoW's **Key Bindings** takes precedence and works during gameplay.
 
-The on-screen microphone and a custom **Respec Voice → Hold to Talk** binding both require a focused WoW chat box. A custom binding in WoW’s **Key Bindings** overrides the left face button shortcut. In **Options → AddOns → Respec Voice**, you can hide the microphone or turn off the shortcut. Right-drag to move the microphone. Respec Voice works with enhancements on or off.
+Respec Voice uses WoW's default `/` binding to open chat. If you changed that binding, open chat yourself and hold the on-screen microphone. The microphone requires a focused WoW chat box. With chat open, WoW can use the bumpers to switch chat tabs. Right-drag to move it, or hide it in **Options → AddOns → Respec Voice**. Respec Voice works with enhancements on or off.
 
-**In companion Chat**, choose a destination beside **Hold to Talk**. Hold the same left face button, **F5** with the companion focused, or the button on screen.
+**In companion Chat**, choose a destination beside **Hold to Talk**. Hold the left face button, **F5** with the companion focused, or the button on screen.
 
 Live captions appear over WoW as you speak, including when you start from gameplay. In companion Chat they appear in the draft area. Words can change as Whisper hears more. Release to get an editable draft. Check names before you send it. Closing WoW chat cancels dictation. In companion Chat, **Back**, **Escape** or **Cancel** discards the recording or restores the previous draft.
 

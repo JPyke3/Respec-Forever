@@ -71,7 +71,20 @@ CreateFrame = function(kind, _, parent)
 end
 
 local chat, elsewhere = widget(), widget()
+function chat:GetText() return self.text end
 local function openNativeChat() focus, active = chat, chat end
+local wing, review
+local voice = {
+    shortcutLabel = function(preset) return preset.label end,
+    showWing = function(preset)
+        assert(not preset or not focus and preset.shoulder, "wing shown outside gameplay")
+        wing = preset
+    end,
+    showReview = function(box)
+        assert(not box or box == focus and box == chat and box:GetText() ~= "", "unsafe review prompt")
+        review = box
+    end,
+}
 local violations = 0
 local function forbidden()
     violations = violations + 1
@@ -128,10 +141,11 @@ local function log(line)
 end
 C_Log = { LogMessage = log }
 
-local options, registeredOptions
+local options, registeredOptions, shortcut
 local checkboxes, settingIds = {}, {}
+MinimalSliderWithSteppersMixin = { Label = { Right = "right" } }
 Settings = {
-    VarType = { Boolean = "boolean" },
+    VarType = { Boolean = "boolean", Number = "number" },
     Default = { True = true },
     RegisterVerticalLayoutCategory = function(name)
         options = { name = name }
@@ -139,13 +153,15 @@ Settings = {
     end,
     RegisterAddOnSetting = function(category, id, field, db, kind, label, default)
         assert(category == options and not settingIds[id])
-        assert(kind == "boolean" and default == true and db == RespecVoiceDB)
+        assert(type(default) == kind and db == RespecVoiceDB)
         settingIds[id] = true
         return {
             label = label,
+            default = default,
             GetValue = function() return db[field] end,
             SetValueChangedCallback = function(self, callback) self.callback = callback end,
             SetValue = function(self, value)
+                assert(type(value) == kind)
                 db[field] = value
                 self.callback(self, value)
             end,
@@ -153,8 +169,24 @@ Settings = {
     end,
     CreateCheckbox = function(category, setting, tooltip)
         assert(category == options and type(tooltip) == "string" and not checkboxes[setting.label])
+        assert(setting.default == true)
         setting.tooltip = tooltip
         checkboxes[setting.label] = setting
+    end,
+    CreateSliderOptions = function(low, high, step)
+        assert(low == 1 and step == 1)
+        return {
+            SetLabelFormatter = function(self, side, format)
+                assert(side == "right")
+                self.labels = {}
+                for id = low, high, step do self.labels[id] = format(id) end
+            end,
+        }
+    end,
+    CreateSlider = function(category, setting, choices, tooltip)
+        assert(category == options and not shortcut and type(setting.default) == "number")
+        shortcut = setting
+        shortcut.labels, shortcut.tooltip = choices.labels, tooltip
     end,
     RegisterAddOnCategory = function(category) registeredOptions = category end,
 }
@@ -167,23 +199,27 @@ assert(toc:find("## Interface: 16001\n", 1, true))
 assert(toc:find("## X-Respec-Voice: 1\n", 1, true))
 assert(toc:find("## SavedVariables: RespecVoiceDB\n", 1, true))
 assert(not toc:find("Dependencies:", 1, true))
+assert(toc:find("Controller.lua\nVoice.lua", 1, true))
 local loadVoice = assert(loadfile(dir .. "Voice.lua"))
-loadVoice("RespecVoice")
+loadVoice("RespecVoice", voice)
 controller:event("ADDON_LOADED", "AnotherAddOn")
 assert(RespecVoiceDB == nil and registeredOptions == nil, "settings must wait for Respec Voice's saved variables")
 controller:event("ADDON_LOADED", "RespecVoice")
 assert(registeredOptions and registeredOptions.name == "Respec Voice")
 local showMicrophone = assert(checkboxes["Show microphone button"])
-local holdLeft = assert(checkboxes["Hold left face button to talk"])
-assert(holdLeft.tooltip:find("Tap") and holdLeft.tooltip:find("gameplay"))
+assert(shortcut.label == "Hold to talk" and shortcut.default == 1 and shortcut:GetValue() == 1)
+assert(RespecVoiceDB.shortcut == 1 and not checkboxes["Hold left face button to talk"])
+assert(table.concat(shortcut.labels, ",") == "LB + X,LB + Y,LB + B,RB + X,RB + Y,RB + B,X alone,Off")
+assert(shortcut.tooltip:find("Hold to Talk") and shortcut.tooltip:find("action"))
+local X_ALONE, OFF = 7, 8
 local tooltipLines = {}
 GameTooltip = {
     SetOwner = noop, SetText = noop, Show = noop,
     AddLine = function(_, line) tooltipLines[line] = true end,
 }
 mic:fire("OnEnter")
-assert(tooltipLines[holdLeft.tooltip], "the mic tooltip should explain the gameplay shortcut")
-assert(showMicrophone:GetValue() == true and holdLeft:GetValue() == true and mic:IsVisible())
+assert(tooltipLines[shortcut.tooltip], "the mic tooltip should explain the gameplay shortcut")
+assert(showMicrophone:GetValue() == true and mic:IsVisible())
 
 local bindings = assert(io.open(dir .. "Bindings.xml"))
 local xml = bindings:read("*a")
@@ -210,6 +246,7 @@ local function expect(action, following)
     local eventId, actual = line:match("^RSV1|(%d+)|(%a+)$")
     assert(actual == action, "expected " .. action .. ", got " .. line)
     if action == "down" then
+        assert(not review, "a new session left the previous review prompt visible")
         id = tonumber(eventId)
         assert(id > previous, "request IDs must increase")
         previous = id
@@ -284,12 +321,13 @@ assert(focus == chat)
 for _ = 1, 5 do
     chat:fire("OnTextChanged", true)
     advance(0.08)
+    assert(not review)
     status("Processing")
     unchanged()
 end
 advance(0.25)
 status(nil)
-assert(focus == chat and chat.text == "private draft café")
+assert(focus == chat and chat.text == "private draft café" and review == chat)
 unchanged()
 
 keyDown = true
@@ -430,20 +468,22 @@ chat:fire("OnHide")
 expect("cancel")
 
 local device, connected, broken = 1, true, false
-local buttons, probes = { false, false, false, false }, 0
-local modifier, emulated
+local buttons, probes = {}, 0
+for i = 1, 16 do buttons[i] = false end
+local indices = { PAD1 = 4, PAD2 = 5, PAD3 = 6, PAD4 = 7, PADLSHOULDER = 12, PADRSHOULDER = 13 }
+local modifier, emulated, ctrlButton = nil, nil, "PADLSHOULDER"
 IsAltKeyDown = function() return modifier == "ALT" end
-IsControlKeyDown = function() return modifier == "CTRL" end
+IsControlKeyDown = function() return modifier == "CTRL" or buttons[13] and ctrlButton == "PADLSHOULDER" end
 IsShiftKeyDown = function() return modifier == "SHIFT" end
 IsMetaKeyDown = function() return modifier == "META" end
-GetCVar = function(name) return emulated == name and "PAD3" or "none" end
+GetCVar = function(name)
+    if emulated == name then return "PAD3" end
+    return name == "GamePadEmulateCtrl" and ctrlButton or "none"
+end
 C_GamePad = {
     GetActiveDeviceID = function() return device end,
     GetCombinedDeviceID = function() return 0 end,
-    ButtonBindingToIndex = function(binding)
-        assert(binding == "PAD3")
-        return 3
-    end,
+    ButtonBindingToIndex = function(binding) return indices[binding] end,
     GetDeviceMappedState = function(id)
         assert(id == (device or 0), "wrong gamepad device sampled")
         probes = probes + 1
@@ -453,11 +493,12 @@ C_GamePad = {
 }
 
 local function west(down)
-    buttons[4] = down
+    buttons[7] = down
     advance(0.01)
 end
 
 primary, secondary = nil, nil
+shortcut:SetValue(X_ALONE)
 focus = nil
 west(true)
 focus = elsewhere
@@ -485,7 +526,7 @@ unchanged()
 
 focus = nil
 chat:fire("OnEditFocusLost")
-buttons[4] = true
+buttons[7] = true
 openNativeChat()
 advance(0.01)
 unchanged()
@@ -630,7 +671,7 @@ west(false)
 west(true)
 expect("down")
 status("Listening")
-holdLeft:SetValue(false)
+shortcut:SetValue(OFF)
 expect("cancel")
 assert(focus == chat)
 west(false)
@@ -654,7 +695,7 @@ release()
 expect("up")
 chat:fire("OnKeyDown", "BACKSPACE")
 expect("cancel")
-holdLeft:SetValue(true)
+shortcut:SetValue(X_ALONE)
 west(true)
 unchanged()
 west(false)
@@ -677,7 +718,8 @@ GetUIPanel = function(slot)
     scans = scans + 1
     if slot == "center" then return panel end
 end
-WowCompanion = { capture = { state = function() return { holder = holder } end } }
+local function captureState() return { holder = holder } end
+WowCompanion = { capture = { state = captureState } }
 GamepadMode = { FrameControlsManager = { shownFrames = {} } }
 GameMenuFrame, WorldFrame = widget(), widget()
 GameMenuFrame.visible = false
@@ -722,6 +764,144 @@ advance(1)
 west(false)
 unchanged()
 assert(scans == 0, "idle frames scanned UI panels")
+local LB, RB, X = "PADLSHOULDER", "PADRSHOULDER", "PAD3"
+local function pad(...)
+    for i = 1, 16 do buttons[i] = false end
+    for _, key in ipairs({...}) do buttons[indices[key] + 1] = true end
+    advance(0.01)
+end
+local function checkWing(shoulder, face)
+    if shoulder then
+        assert(wing and wing.shoulder == shoulder and wing.face == face)
+        assert(wing.label == shortcut.labels[RespecVoiceDB.shortcut])
+    else
+        assert(not wing, "stale gameplay wing")
+    end
+end
+
+for index, shoulder in ipairs({ LB, RB }) do
+    for slot, face in ipairs({ X, "PAD4", "PAD2" }) do
+        shortcut:SetValue((index - 1) * 3 + slot)
+        gameplay()
+        checkWing()
+        pad(shoulder)
+        checkWing(shoulder, face)
+        advance(1)
+        pad(shoulder, face)
+        advance(0.449)
+        unchanged()
+        checkWing(shoulder, face)
+        pad(shoulder)
+        unchanged()
+        pad(shoulder, face)
+        advance(0.45)
+        expect("down")
+        checkWing(shoulder, face)
+        pad(shoulder)
+        advance(0.5)
+        checkWing(shoulder, face)
+        unchanged()
+        pad()
+        checkWing()
+        advance(0.1)
+        expect("open")
+        nativeText("/")
+        advance(0.01)
+        expect("ready")
+        chat:fire("OnKeyDown", "BACKSPACE")
+        expect("cancel")
+
+        gameplay()
+        pad(shoulder, face)
+        advance(0.45)
+        expect("down")
+        pad(face)
+        advance(0.5)
+        checkWing()
+        unchanged()
+        pad()
+        expect("open")
+        controller:event("UPDATE_BINDINGS")
+        expect("cancel")
+    end
+end
+clears = 0
+shortcut:SetValue(1)
+gameplay()
+pad(X)
+pad(LB, X)
+advance(1)
+checkWing()
+pad()
+unchanged()
+for _, block in ipairs({
+    function(on) modifier = on and "SHIFT" or nil end,
+    function(on) buttons[5] = on end,
+    function(on) secondary = on and "F7" or nil end,
+    function(on) panel = on and elsewhere or nil end,
+    function(on) focus = on and elsewhere or nil end,
+    function(on) indices.PADLSHOULDER = on and 11 or 12 end,
+    function(on) shortcut:SetValue(on and 2 or 1) end,
+}) do
+    pad(LB, X)
+    advance(0.45)
+    expect("down")
+    block(true)
+    advance(0.01)
+    checkWing()
+    expect("cancel")
+    block(false)
+    advance(1)
+    pad()
+    unchanged()
+end
+ctrlButton, modifier = "none", "CTRL"
+pad(LB, X)
+advance(1)
+checkWing()
+ctrlButton, modifier = LB, nil
+pad()
+unchanged()
+pad(LB, X)
+advance(0.45)
+expect("down")
+pad(LB)
+pad(LB, X)
+expect("cancel")
+checkWing()
+pad()
+unchanged()
+pad(LB, X)
+advance(0.45)
+expect("down")
+pad(X)
+advance(30)
+expect("cancel")
+pad()
+unchanged()
+openNativeChat()
+pad()
+pad(LB)
+checkWing()
+pad(LB, X)
+expect("down")
+pad(LB)
+unchanged()
+pad()
+expect("up")
+pad(LB, X)
+expect("cancel", 1)
+expect("down")
+advance(0.01)
+unchanged()
+pad()
+expect("up")
+chat.text = ""
+chat:fire("OnTextChanged", true)
+advance(0.25)
+assert(not review, "empty chat prompted to send")
+shortcut:SetValue(X_ALONE)
+gameplay()
 west(true)
 west(false)
 unchanged()
@@ -741,7 +921,7 @@ for _, block in ipairs({
     function(on) WorldFrame.visible = not on end,
     function(on) focus = on and elsewhere or nil end,
     function(on) device = on and 2 or 1 end,
-    function(on) holdLeft:SetValue(not on) end,
+    function(on) shortcut:SetValue(on and OFF or X_ALONE) end,
 }) do
     west(true)
     block(true)
@@ -894,9 +1074,14 @@ status("Processing")
 assert(clears == 1 and chat.text == "" and focus == chat)
 chat.text = "unsent draft"
 chat:fire("OnTextChanged", true)
+advance(0.24)
+assert(not review)
 advance(0.25)
 status(nil)
-assert(focus == chat and chat.text == "unsent draft")
+assert(focus == chat and chat.text == "unsent draft" and review == chat)
+focus = nil
+chat:fire("OnEditFocusLost")
+assert(not review)
 unchanged()
 requestChat()
 nativeText("/")
@@ -942,15 +1127,152 @@ advance(2)
 expect("cancel")
 chat.SetText = clearSlash
 
+shortcut:SetValue(1)
+gameplay()
+pad(LB)
+checkWing(LB, X)
+primary = "F7"
+controller:event("UPDATE_BINDINGS")
+checkWing()
+pad(LB, X)
+advance(1)
+checkWing()
+pad()
+unchanged()
+
+for _, block in ipairs({
+    function(on) focus = on and elsewhere or nil end,
+    function(on) holder = on and "pad:chat" or nil end,
+    function(on) panel = on and elsewhere or nil end,
+    function(on) WorldFrame.visible = not on end,
+    function(on) WowCompanion.capture.state = on and error or captureState end,
+}) do
+    block(true)
+    bind("down")
+    bind("up")
+    unchanged()
+    block(false)
+    bind("down")
+    expect("down")
+    block(true)
+    advance(0.01)
+    expect("cancel")
+    block(false)
+    bind("up")
+    unchanged()
+    bind("down")
+    expect("down")
+    block(true)
+    bind("up")
+    expect("cancel")
+    block(false)
+    bind("down")
+    expect("down")
+    bind("up")
+    expect("open")
+    block(true)
+    advance(0.01)
+    expect("cancel")
+    block(false)
+end
+bind("down")
+expect("down")
+controller:event("UPDATE_BINDINGS")
+expect("cancel")
+bind("down")
+expect("down")
+advance(30)
+expect("cancel")
+status("Hold timed out")
+bind("down")
+expect("down")
+bind("down")
+bind("up")
+bind("up")
+expect("open")
+nativeText("/")
+advance(0.01)
+expect("ready")
+chat.text = "custom binding draft"
+chat:fire("OnTextChanged", true)
+advance(0.25)
+advance(1)
+assert(review == chat and chat.text == "custom binding draft")
+controller:event("GAME_PAD_CONFIGS_CHANGED")
+assert(not review)
+unchanged()
+
 showMicrophone:SetValue(false)
-holdLeft:SetValue(false)
+shortcut:SetValue(OFF)
+primary, secondary, keyDown = nil, "CTRL-F8", true
+gameplay()
+modifier = "CTRL"
+bind("down")
+expect("down")
+modifier = nil
+bind("up")
+advance(0.01)
+unchanged()
+keyDown = false
+advance(0.01)
+expect("open")
+controller:event("UPDATE_BINDINGS")
+expect("cancel")
+keyDown = true
+modifier = "CTRL"
+bind("down")
+expect("down")
+keyDown = false
+advance(0.01)
+unchanged()
+modifier = nil
+advance(0.01)
+expect("open")
+bind("up")
+nativeText("/")
+advance(0.01)
+expect("ready")
+chat.text = "keyboard draft"
+chat:fire("OnTextChanged", true)
+advance(0.25)
+assert(review == chat)
+controller:event("PLAYER_LEAVING_WORLD")
+assert(not review)
+unchanged()
+secondary = nil
+
 local savedPreferences = RespecVoiceDB
-RespecVoiceDB = nil
 Settings = nil
-loadVoice("RespecVoice")
-RespecVoiceDB = savedPreferences
-controller:event("ADDON_LOADED", "RespecVoice")
+local function reload(db, expected)
+    RespecVoiceDB = nil
+    loadVoice("RespecVoice", voice)
+    RespecVoiceDB = db
+    controller:event("ADDON_LOADED", "RespecVoice")
+    assert(RespecVoiceDB.shortcut == expected and RespecVoiceDB.holdLeftFaceButton == nil)
+end
+reload({holdLeftFaceButton = false, showMicrophoneButton = false}, OFF)
+assert(not mic:IsVisible())
+reload({holdLeftFaceButton = true}, 1)
+assert(mic:IsVisible())
+reload({shortcut = "bogus"}, 1)
+reload({shortcut = 99}, 1)
+reload({shortcut = 5, holdLeftFaceButton = false}, 5)
+controller:event("PLAYER_ENTERING_WORLD")
+gameplay()
+pad(RB)
+checkWing(RB, "PAD4")
+controller:event("PLAYER_LEAVING_WORLD")
+checkWing()
+pad()
+reload(savedPreferences, OFF)
 assert(not mic:IsVisible(), "the saved microphone preference was lost")
+controller:event("PLAYER_ENTERING_WORLD")
+gameplay()
+pad(LB, X)
+advance(1)
+checkWing()
+pad()
+unchanged()
 chat = widget()
 openNativeChat()
 west(false)
@@ -966,4 +1288,4 @@ expect("up")
 status("Processing")
 
 assert(violations == 0)
-print("Respec Voice gameplay and focused holds, draft safety, failures, and saved options passed")
+print("Respec Voice shortcuts, wing and review prompts, bindings, draft safety, and saved options passed")
