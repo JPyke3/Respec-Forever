@@ -1,5 +1,7 @@
 ## Interface: 16001
 ## Title: Respec Voice
+## IconTexture: Interface\AddOns\RespecVoice\respec
+## Category: Respec: Forever
 ## Notes: Hold to dictate an unsent chat draft.
 ## Version: 1
 ## X-Respec-Voice: 1

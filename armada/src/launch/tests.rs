@@ -1491,10 +1491,17 @@ fn voice_installs_and_parks_independently_of_the_companion() {
             "Voice.lua",
             "Bindings.xml",
             "RespecVoice.toc",
+            "respec.tga",
         ] {
             assert_eq!(voice.join(file).is_file(), enabled);
         }
         if enabled {
+            let toc = fs::read_to_string(voice.join("RespecVoice.toc")).unwrap();
+            assert!(toc.contains(r"## IconTexture: Interface\AddOns\RespecVoice\respec"));
+            assert_eq!(
+                fs::read(voice.join("respec.tga")).unwrap(),
+                fs::read(assets.join("addons/WowCompanion/Media/respec.tga")).unwrap()
+            );
             assert!(
                 fs::read_to_string(game.flavor().join("WTF/Config.wtf"))
                     .unwrap()

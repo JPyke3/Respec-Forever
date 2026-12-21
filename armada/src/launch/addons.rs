@@ -195,6 +195,7 @@ pub(super) fn prepare_addons(
     if voice || (existing && owned) {
         let names = BTreeSet::from([name.to_owned()]);
         if voice {
+            let files = files.get_or_insert_with(Vec::new);
             for file in [
                 "RespecVoice.toc",
                 "Controller.lua",
@@ -203,8 +204,12 @@ pub(super) fn prepare_addons(
             ] {
                 let relative = Path::new(name).join(file);
                 let bytes = fs::read(assets.join(&relative))?;
-                files.get_or_insert_with(Vec::new).push((relative, bytes));
+                files.push((relative, bytes));
             }
+            files.push((
+                Path::new(name).join("respec.tga"),
+                fs::read(assets.join("addons/WowCompanion/Media/respec.tga"))?,
+            ));
             managed.extend(names.iter().cloned());
         }
         crate::dependencies::reconcile_launch_addons(game.flavor(), &names, voice)?;
