@@ -51,10 +51,9 @@ impl VoiceCaption {
         index: usize,
         target: Target,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        let screen = &conn.setup().roots[index];
-        let height = screen.height_in_pixels;
-        let art = draw(words, screen.width_in_pixels, height)?;
-        surface::show(&conn, index, target, art, height / 4)?;
+        surface::show(&conn, index, target, |width, height| {
+            Ok((draw(words, width, height)?, height / 4))
+        })?;
         Ok(Self { _connection: conn })
     }
 }

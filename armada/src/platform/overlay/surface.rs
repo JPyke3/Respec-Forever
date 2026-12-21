@@ -33,13 +33,10 @@ impl FocusArrow {
         let display = advertised_gamescope_display(|key| std::env::var_os(key))
             .ok_or("The Gamescope session did not advertise its root XWayland display.")?;
         let (conn, screen_index, gamescope) = connect_overlay(Some(&display))?;
-        let screen = &conn.setup().roots[screen_index];
-        let arrow = draw(
-            screen.width_in_pixels.into(),
-            screen.height_in_pixels.into(),
-        );
         debug_assert!(gamescope);
-        show(&conn, screen_index, Target::External, arrow, 0)?;
+        show(&conn, screen_index, Target::External, |width, height| {
+            Ok((draw(width.into(), height.into()), 0))
+        })?;
         Ok(Self { _connection: conn })
     }
 }
@@ -54,17 +51,27 @@ pub(super) fn show(
     conn: &RustConnection,
     screen_index: usize,
     target: Target,
-    art: Pixmap,
-    bottom: u16,
+    draw: impl FnOnce(u16, u16) -> Result<(Pixmap, u16), &'static str>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let screen = &conn.setup().roots[screen_index];
-    let (width, height) = (screen.width_in_pixels, screen.height_in_pixels);
+    let bounds = match target {
+        Target::Desktop => desktop_bounds(conn, screen),
+        _ => None,
+    }
+    .unwrap_or(Rectangle {
+        x: 0,
+        y: 0,
+        width: screen.width_in_pixels,
+        height: screen.height_in_pixels,
+    });
+    let (width, height) = (bounds.width, bounds.height);
+    let (art, bottom) = draw(width, height)?;
     let (w, h) = (u16::try_from(art.width())?, u16::try_from(art.height())?);
     if w > width || u32::from(h) + u32::from(bottom) > u32::from(height) {
         return Err("The overlay is larger than the display.".into());
     }
-    let x = i16::try_from((width - w) / 2)?;
-    let y = i16::try_from(height - h - bottom)?;
+    let x = i16::try_from(i32::from(bounds.x) + i32::from((width - w) / 2))?;
+    let y = i16::try_from(i32::from(bounds.y) + i32::from(height - h - bottom))?;
 
     // Only Gamescope's external plane paints at the output origin.
     let (left, top, width, height, image_x, image_y) = if matches!(target, Target::External) {
@@ -118,6 +125,49 @@ pub(super) fn show(
     }
     conn.map_window(window)?.check()?;
     Ok(())
+}
+
+fn desktop_bounds(conn: &RustConnection, screen: &xproto::Screen) -> Option<Rectangle> {
+    use x11rb::protocol::randr::ConnectionExt as _;
+
+    let visible = |x: i16, y: i16, width: u16, height: u16| {
+        let right = (i32::from(x) + i32::from(width)).min(screen.width_in_pixels.into());
+        let bottom = (i32::from(y) + i32::from(height)).min(screen.height_in_pixels.into());
+        let (x, y) = (x.max(0), y.max(0));
+        let width = right - i32::from(x);
+        let height = bottom - i32::from(y);
+        (width > 1 && height > 1).then_some(Rectangle {
+            x,
+            y,
+            width: width as u16,
+            height: height as u16,
+        })
+    };
+    let focused = || {
+        let window = conn.get_input_focus().ok()?.reply().ok()?.focus;
+        if window <= u32::from(xproto::InputFocus::POINTER_ROOT) || window == screen.root {
+            return None;
+        }
+        let geometry = conn.get_geometry(window).ok()?.reply().ok()?;
+        let origin = conn
+            .translate_coordinates(window, screen.root, 0, 0)
+            .ok()?
+            .reply()
+            .ok()?;
+        if !origin.same_screen {
+            return None;
+        }
+        visible(origin.dst_x, origin.dst_y, geometry.width, geometry.height)
+    };
+    focused().or_else(|| {
+        let outputs = conn
+            .randr_get_monitors(screen.root, true)
+            .ok()?
+            .reply()
+            .ok()?;
+        let primary = outputs.monitors.iter().find(|monitor| monitor.primary)?;
+        visible(primary.x, primary.y, primary.width, primary.height)
+    })
 }
 
 fn map_caption(
