@@ -158,17 +158,19 @@ Before you play, open **Add-ons → Respec Voice → Spoken language**. Choose t
 
 English uses Whisper base.en. Spanish, French, German, Italian, Portuguese, Russian, Korean and Chinese share one multilingual Whisper base download. Once a model is installed, you can switch between its languages offline. The AppImage includes the recognizer. Your system needs PipeWire’s `pw-record`.
 
-**In WoW**, hold **LB**, then hold **X** (the left face button on Odin) for about half a second. A microphone marks the shortcut on the action bar if the slot is free. Speak when **Listening** appears, then release both buttons to open chat and draft your message.
+**During play**, hold the left bumper, then hold the left face button for about half a second. That's **L + Y** on Thor's Nintendo layout or **LB + X** on Odin's Xbox layout. A microphone marks the shortcut on the bumper's targeting wing when the slot is free. Speak when **Listening** appears. Release both buttons to open WoW chat with an unsent draft.
 
-Wait for the transcript to finish and check the text and destination. In WoW's gamepad chat, press **A** to send or **B** to go back and keep the draft. The button hints follow the chat window and hide if there is no room around it.
+Wait for the transcript to finish and check the text and destination. Use WoW's **Send** or **Back** button. Back keeps the draft. The button hints follow the chat window and hide if there is no room around it.
 
-**For a command**, start with “slash” and say the command and its arguments. “Slash wave” drafts `/wave`. “Slash invite Aurora” drafts `/invite Aurora`. You can use WoW and add-on commands. Speak the command name your game accepts and check any names or targets before pressing **A**. Releasing the button never runs the command. In companion Chat, copy a command into WoW to use it.
+**For a command**, start with “slash” and say the command and its arguments. “Slash wave” drafts `/wave`. “Slash invite Aurora” drafts `/invite Aurora`. You can use WoW and add-on commands. Speak the command name your game accepts and check any names or targets before pressing **Send**. Releasing the button never runs the command. In companion Chat, copy a command into WoW to use it.
 
 To remap the shortcut, open **Options → AddOns → Respec Voice**. Under **Hold to talk**, move up or down with the D-pad and press **A** to select one choice. Pair **LB** or **RB** with **X**, **Y**, or **B**, or choose **X** alone or **Off**. The default is **LB + X**. WoW also receives the presses, so an assigned targeting action can still fire. A custom **Respec Voice → Hold to Talk** assignment in **Key Bindings** takes precedence over the selected preset.
 
 Respec Voice uses WoW's default `/` binding to open chat. If you changed that binding, open chat yourself and hold the on-screen microphone. The microphone requires a focused WoW chat box. With chat open, WoW can use the bumpers to switch chat tabs. Right-drag to move it, or hide it in **Options → AddOns → Respec Voice**. Respec Voice works with enhancements on or off.
 
-**In companion Chat**, choose a destination beside **Hold to Talk**. Hold the left face button, **F5** with the companion focused, or the button on screen.
+**In companion Chat**, choose a destination beside the microphone. Hold the same shortcut as in gameplay, hold the microphone on screen or hold **F5** with the companion focused. Release to review. Choose **Edit** to correct the text, then **Send** or **Copy draft**. Use **Type** for the keyboard or **Quick chat** for saved phrases.
+
+The companion follows the preset you choose in WoW. The add-on lists Xbox button names. Chat shows your controller's labels. With the shortcut off or a custom key the companion can't use, you can still hold the microphone or **F5**.
 
 Live captions appear over WoW as you speak, including when you start from gameplay. In companion Chat they appear in the draft area. Words can change as Whisper hears more. Release to get an editable draft. Check names before you send it. Closing WoW chat cancels dictation. In companion Chat, **Back**, **Escape** or **Cancel** discards the recording or restores the previous draft.
 

@@ -64,14 +64,25 @@ if [[ $2 == launcher ]]; then
 else
     mkdir -p "$(dirname "$model")"
     cp "$SPEECH_FIXTURE/model" "$model"
-    cp .agents/skills/verify-armada/fixtures/world.log "$ARMADA_GAME_FLAVOR/Logs/General.log"
+    log="$ARMADA_GAME_FLAVOR/Logs/General.log"
+    cp .agents/skills/verify-armada/fixtures/world.log "$log"
+    seq=$(tail -n1 "$log" | cut -d'|' -f2)
+    report() {
+        seq=$((seq + 1))
+        printf '[N][Lua] WCB1|%d|1/1|{"type":"full","actionbar":%s}\n' "$seq" "$1" >> "$log"
+    }
+    armada-ui resize 1240 1080
+    capture home
+    report '{"activeLayer":"fr","hud":{"ok":true,"hidden":true,"L":{"n":[{"p":5,"k":"fixed","fx":"interact"}],"fr":[{"p":1,"k":"fixed","i":"atlas:gamepad-targeting-left"},{"p":5,"k":"","e":false},{"p":8,"k":"fixed"}]}},"hudS":{"bu":1,"voice":{"face":"PAD3","shoulder":"PADLSHOULDER"}}}'
+    capture microphone
+    report '{"activeLayer":"n"}'
     sleep 3
     xdotool key alt+Left
     capture chat
     # By name, xdotool can also hold Alt on Fedora's XKB layout.
     f5=F5
     if command -v xmodmap >/dev/null; then
-        f5=$(xmodmap -pke | awk '$4 == "F5" {print $2}' | head -n1)
+        f5=$(xmodmap -pke | awk '$4 == "F5" && !found {print $2; found=1}')
     fi
     xdotool keydown "${f5:-F5}"
     sleep .25
@@ -85,4 +96,9 @@ else
     capture review
     xdotool key Escape
     capture cancelled
+    armada-ui resize 760 662
+    report '{"hudS":{"bu":1,"voice":{"face":"PAD4","shoulder":"PADRSHOULDER"}}}'
+    capture remapped
+    report '{"hudS":{"bu":1}}'
+    capture shortcut-off
 fi
