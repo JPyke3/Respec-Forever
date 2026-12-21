@@ -5,7 +5,11 @@ use iced::advanced::graphics::text::{
 use tiny_skia::Pixmap;
 use x11rb::{connection::Connection, rust_connection::RustConnection};
 
-use super::{super::advertised_gamescope_display, connect_overlay, surface};
+use super::{
+    super::{GAME_X11_DISPLAY, advertised_gamescope_display},
+    connect_overlay, gamescope_server_id,
+    surface::{self, Target},
+};
 
 pub(crate) struct VoiceCaption {
     _connection: RustConnection,
@@ -17,12 +21,40 @@ impl VoiceCaption {
     }
 
     fn open(words: &str) -> Result<Self, Box<dyn std::error::Error>> {
+        // A caption belongs to the game's shortcut. The root display's one
+        // external overlay slot may already be occupied by a HUD or companion.
+        if let Some(id) = crate::launch::steam_shortcut()
+            && let Ok((conn, index)) =
+                x11rb::connect(std::env::var(GAME_X11_DISPLAY).ok().as_deref())
+            && gamescope_server_id(&conn, conn.setup().roots[index].root)?.is_some()
+            && let Ok(caption) = Self::present(words, conn, index, Target::Game(id))
+        {
+            return Ok(caption);
+        }
         let display = advertised_gamescope_display(|key| std::env::var_os(key));
         let (conn, index, gamescope) = connect_overlay(display.as_deref())?;
+        Self::present(
+            words,
+            conn,
+            index,
+            if gamescope {
+                Target::External
+            } else {
+                Target::Desktop
+            },
+        )
+    }
+
+    fn present(
+        words: &str,
+        conn: RustConnection,
+        index: usize,
+        target: Target,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let screen = &conn.setup().roots[index];
         let height = screen.height_in_pixels;
         let art = draw(words, screen.width_in_pixels, height)?;
-        surface::show(&conn, index, gamescope, art, height / 12)?;
+        surface::show(&conn, index, target, art, height / 4)?;
         Ok(Self { _connection: conn })
     }
 }

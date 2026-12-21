@@ -5,11 +5,13 @@ use x11rb::{
         render::{ConnectionExt as _, Directformat, PictType},
         shape::{ConnectionExt as _, SK, SO},
         xproto::{
-            self, ClipOrdering, ColormapAlloc, ConnectionExt as _, CreateGCAux, CreateWindowAux,
-            ImageFormat, ImageOrder, Rectangle, VisualClass, Visualid, WindowClass,
+            self, AtomEnum, ClipOrdering, ColormapAlloc, ConnectionExt as _, CreateGCAux,
+            CreateWindowAux, EventMask, ImageFormat, ImageOrder, PropMode, Rectangle, VisualClass,
+            Visualid, WindowClass,
         },
     },
     rust_connection::RustConnection,
+    wrapper::ConnectionExt as _,
 };
 
 use super::{super::advertised_gamescope_display, connect_overlay, tag_external_overlay};
@@ -36,15 +38,22 @@ impl FocusArrow {
             screen.width_in_pixels.into(),
             screen.height_in_pixels.into(),
         );
-        show(&conn, screen_index, gamescope, arrow, 0)?;
+        debug_assert!(gamescope);
+        show(&conn, screen_index, Target::External, arrow, 0)?;
         Ok(Self { _connection: conn })
     }
+}
+
+pub(super) enum Target {
+    Desktop,
+    External,
+    Game(u32),
 }
 
 pub(super) fn show(
     conn: &RustConnection,
     screen_index: usize,
-    gamescope: bool,
+    target: Target,
     art: Pixmap,
     bottom: u16,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -57,9 +66,8 @@ pub(super) fn show(
     let x = i16::try_from((width - w) / 2)?;
     let y = i16::try_from(height - h - bottom)?;
 
-    // Gamescope paints at the output origin. On plain X11 keep the window
-    // tight to the opaque art so it needs no compositor.
-    let (left, top, width, height, image_x, image_y) = if gamescope {
+    // Only Gamescope's external plane paints at the output origin.
+    let (left, top, width, height, image_x, image_y) = if matches!(target, Target::External) {
         (0, 0, width, height, x, y)
     } else {
         (x, y, w, h, 0, 0)
@@ -93,9 +101,6 @@ pub(super) fn show(
     )?
     .check()?;
     conn.free_pixmap(background)?.check()?;
-    if gamescope {
-        tag_external_overlay(conn, window)?;
-    }
     conn.shape_rectangles(
         SO::SET,
         SK::INPUT,
@@ -106,7 +111,53 @@ pub(super) fn show(
         &[],
     )?
     .check()?;
+    match target {
+        Target::External => tag_external_overlay(conn, window)?,
+        Target::Game(app_id) => return map_caption(conn, window, app_id),
+        Target::Desktop => {}
+    }
     conn.map_window(window)?.check()?;
+    Ok(())
+}
+
+fn map_caption(
+    conn: &RustConnection,
+    window: u32,
+    app_id: u32,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let set = |name: &[u8], value| -> Result<(), x11rb::errors::ReplyError> {
+        let atom = conn.intern_atom(false, name)?.reply()?.atom;
+        conn.change_property32(
+            PropMode::REPLACE,
+            window,
+            atom,
+            AtomEnum::CARDINAL,
+            &[value],
+        )?
+        .check()
+    };
+    // Gamescope reads Wine's decoration style on PropertyNotify. Until it
+    // subscribes, a visible override could take keyboard focus like a menu.
+    set(b"_NET_WM_WINDOW_OPACITY", 0)?;
+    set(b"GAMESCOPE_NO_FOCUS", 1)?;
+    set(b"STEAM_GAME", app_id)?;
+    conn.map_window(window)?.check()?;
+    let start = std::time::Instant::now();
+    while !conn
+        .get_window_attributes(window)?
+        .reply()?
+        .all_event_masks
+        .contains(EventMask::PROPERTY_CHANGE)
+    {
+        if start.elapsed() > std::time::Duration::from_millis(75) {
+            return Err("Gamescope did not map the caption.".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    const WS_EX_LAYERED: u32 = 0x80000;
+    const WS_EX_TRANSPARENT: u32 = 0x20;
+    set(b"_WINE_HWND_EXSTYLE", WS_EX_LAYERED | WS_EX_TRANSPARENT)?;
+    set(b"_NET_WM_WINDOW_OPACITY", u32::MAX)?;
     Ok(())
 }
 
