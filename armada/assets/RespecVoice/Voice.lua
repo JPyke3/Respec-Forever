@@ -9,10 +9,8 @@ local CHAR_QUIET_SECONDS = 0.25
 local GAMEPLAY_HOLD_SECONDS = 0.45
 local OPEN_SECONDS = 2
 local OPEN_HINT = "Open chat and hold again"
-local SHORTCUT_HELP = "For combinations, press the shoulder first. Hold until Listening appears, then speak. "
-    .. "Release to draft. Check the text and destination before you press A to send. B goes back. "
-    .. "WoW can also trigger the slot's usual action. "
-    .. "A custom Hold to Talk binding overrides this shortcut in gameplay and chat."
+local SHORTCUT_HELP = "Hold the bumper first for a combo. Speak when Listening appears. "
+    .. "Release to review. WoW may also trigger the button's usual action."
 local DEFAULT, OFF = 1, 8
 local shortcutsById = {
     [DEFAULT] = { shoulder = "PADLSHOULDER", face = "PAD3", label = "LB + X" },
@@ -470,16 +468,32 @@ button:SetScript("OnDragStop", function(self)
     self:StopMovingOrSizing()
     self:SetUserPlaced(true)
 end)
+
+local function bindingLabel(key)
+    return GetBindingText and GetBindingText(key, "KEY_") or key
+end
+
+local function shortcutHelp()
+    local primary, secondary = GetBindingKey("RESPECVOICE_HOLD")
+    local key = primary or secondary
+    if key then
+        local keys = bindingLabel(key)
+        if primary and secondary then keys = keys .. " / " .. bindingLabel(secondary) end
+        return "Your Hold to Talk binding (" .. keys .. ") overrides the preset. "
+            .. "Clear it in Key Bindings to use a preset.\n\n" .. SHORTCUT_HELP
+    end
+    return SHORTCUT_HELP .. " Assign Hold to Talk in Key Bindings to use a custom shortcut."
+end
+
 button:SetScript("OnEnter", function(self)
     GameTooltip:SetOwner(self, "ANCHOR_TOPRIGHT")
     GameTooltip:SetText("Respec Voice")
     GameTooltip:AddLine("With chat focused, hold the microphone for live captions. Release to draft.", 1, 1, 1, true)
     if preferences then
-        local binding = GetBindingKey("RESPECVOICE_HOLD")
-        GameTooltip:AddLine("Hold to talk · " .. (binding or shortcutsById[preferences.shortcut].label), 1, 1, 1)
-        GameTooltip:AddLine(SHORTCUT_HELP, 1, 1, 1, true)
+        GameTooltip:AddLine("Selected preset · " .. shortcutsById[preferences.shortcut].label, 1, 1, 1)
+        GameTooltip:AddLine(shortcutHelp(), 1, 1, 1, true)
     end
-    GameTooltip:AddLine("Right-drag to move. Bind Hold to Talk in Key Bindings.", 1, 1, 1, true)
+    GameTooltip:AddLine("Right-drag to move.", 1, 1, 1, true)
     GameTooltip:Show()
 end)
 button:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -512,16 +526,29 @@ local function loadPreferences()
     settings.CreateCheckbox(category, showMic,
         "Show the movable microphone button. Open game chat and keep it focused while holding to talk.")
 
-    if settings.VarType.Number and settings.CreateSlider and settings.CreateSliderOptions
-        and MinimalSliderWithSteppersMixin then
-        local shortcut = settings.RegisterAddOnSetting(category, "RespecVoice_Shortcut",
-            "shortcut", preferences, settings.VarType.Number, "Hold to talk", DEFAULT)
-        shortcut:SetValueChangedCallback(resetShortcut)
-        local options = settings.CreateSliderOptions(1, #shortcutsById, 1)
-        options:SetLabelFormatter(MinimalSliderWithSteppersMixin.Label.Right, function(id)
-            return voice.shortcutLabel(shortcutsById[id])
-        end)
-        settings.CreateSlider(category, shortcut, options, SHORTCUT_HELP)
+    if settings.RegisterProxySetting and settings.NotifyUpdate then
+        if layout and CreateSettingsListSectionHeaderInitializer then
+            layout:AddInitializer(CreateSettingsListSectionHeaderInitializer("Hold to talk  ·  Choose one"))
+        end
+        local function variable(id)
+            return "RespecVoice_Shortcut_" .. id
+        end
+        for id, preset in ipairs(shortcutsById) do
+            local choice = settings.RegisterProxySetting(category, variable(id), settings.VarType.Boolean,
+                voice.shortcutLabel(preset), id == DEFAULT, function()
+                    return preferences.shortcut == id
+                end, function(checked)
+                    local previous = preferences.shortcut
+                    if checked and previous ~= id then
+                        preferences.shortcut = id
+                        resetShortcut()
+                        settings.NotifyUpdate(variable(previous))
+                    elseif not checked and previous == id then
+                        C_Timer.After(0, function() settings.NotifyUpdate(variable(id)) end)
+                    end
+                end)
+            settings.CreateCheckbox(category, choice, shortcutHelp)
+        end
     end
     if layout and CreateSettingsListSectionHeaderInitializer then
         layout:AddInitializer(CreateSettingsListSectionHeaderInitializer("Release to review      " .. voice.reviewActions(8)))

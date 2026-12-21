@@ -75,7 +75,11 @@ function chat:GetText() return self.text end
 local function openNativeChat() focus, active = chat, chat end
 local wing, review
 local voice = {
-    shortcutLabel = function(preset) return preset.label end,
+    shortcutLabel = function(preset) return "[" .. preset.label .. "]" end,
+    reviewActions = function(yOffset)
+        assert(yOffset == 8)
+        return "A Send      B Back"
+    end,
     showWing = function(preset)
         assert(not preset or not focus and preset.shoulder, "wing shown outside gameplay")
         wing = preset
@@ -109,6 +113,10 @@ GetBindingKey = function(command)
     assert(command == "RESPECVOICE_HOLD")
     return primary, secondary
 end
+GetBindingText = function(key, prefix)
+    assert(prefix == "KEY_")
+    return key == "CTRL-F8" and "Ctrl-F8" or key
+end
 IsKeyDown = function(key) return key == "F8" and keyDown end
 SetBinding, SetOverrideBinding, SetOverrideBindingClick = forbidden, forbidden, forbidden
 SendChatMessage = forbidden
@@ -141,21 +149,29 @@ local function log(line)
 end
 C_Log = { LogMessage = log }
 
-local options, registeredOptions, shortcut
-local checkboxes, settingIds = {}, {}
+local options, registeredOptions
+local checkboxes, settingsByVariable, rows
+local nextFrame = {}
+C_Timer = {
+    After = function(delay, callback)
+        assert(delay == 0)
+        nextFrame[#nextFrame + 1] = callback
+    end,
+}
+CreateSettingsListSectionHeaderInitializer = function(title) return title end
 MinimalSliderWithSteppersMixin = { Label = { Right = "right" } }
 Settings = {
     VarType = { Boolean = "boolean", Number = "number" },
     Default = { True = true },
     RegisterVerticalLayoutCategory = function(name)
         options = { name = name }
-        return options
+        checkboxes, settingsByVariable, rows = {}, {}, {}
+        return options, { AddInitializer = function(_, header) rows[#rows + 1] = header end }
     end,
     RegisterAddOnSetting = function(category, id, field, db, kind, label, default)
-        assert(category == options and not settingIds[id])
-        assert(type(default) == kind and db == RespecVoiceDB)
-        settingIds[id] = true
-        return {
+        assert(category == options and not settingsByVariable[id])
+        assert(type(default) == kind and db == RespecVoiceDB and field == "showMicrophoneButton")
+        local setting = {
             label = label,
             default = default,
             GetValue = function() return db[field] end,
@@ -166,28 +182,45 @@ Settings = {
                 self.callback(self, value)
             end,
         }
+        settingsByVariable[id] = setting
+        return setting
     end,
-    CreateCheckbox = function(category, setting, tooltip)
-        assert(category == options and type(tooltip) == "string" and not checkboxes[setting.label])
-        assert(setting.default == true)
-        setting.tooltip = tooltip
-        checkboxes[setting.label] = setting
-    end,
-    CreateSliderOptions = function(low, high, step)
-        assert(low == 1 and step == 1)
-        return {
-            SetLabelFormatter = function(self, side, format)
-                assert(side == "right")
-                self.labels = {}
-                for id = low, high, step do self.labels[id] = format(id) end
+    RegisterProxySetting = function(category, variable, kind, label, default, getter, setter)
+        assert(category == options and not settingsByVariable[variable])
+        assert(kind == "boolean" and type(default) == kind)
+        local setting = {
+            label = label,
+            default = default,
+            GetValue = getter,
+            SetValue = function(self, value)
+                assert(type(value) == kind)
+                if value ~= self:GetValue() then
+                    setter(value)
+                    self.checked = value
+                end
             end,
         }
+        settingsByVariable[variable] = setting
+        return setting
     end,
-    CreateSlider = function(category, setting, choices, tooltip)
-        assert(category == options and not shortcut and type(setting.default) == "number")
-        shortcut = setting
-        shortcut.labels, shortcut.tooltip = choices.labels, tooltip
+    NotifyUpdate = function(variable)
+        local setting = assert(settingsByVariable[variable])
+        setting.checked = setting:GetValue()
     end,
+    CreateCheckbox = function(category, setting, tooltip)
+        assert(category == options and not checkboxes[setting.label])
+        setting.tooltip = tooltip
+        setting.checked = setting:GetValue()
+        function setting:click()
+            self.checked = not self.checked
+            self:SetValue(self.checked)
+        end
+        checkboxes[setting.label] = setting
+        rows[#rows + 1] = setting
+    end,
+    CreateSliderOptions = function() error("Respec Voice registered slider options") end,
+    CreateSlider = function() error("Respec Voice registered a slider") end,
+    CreateDropdown = function() error("Respec Voice registered a dropdown") end,
     RegisterAddOnCategory = function(category) registeredOptions = category end,
 }
 
@@ -207,18 +240,65 @@ assert(RespecVoiceDB == nil and registeredOptions == nil, "settings must wait fo
 controller:event("ADDON_LOADED", "RespecVoice")
 assert(registeredOptions and registeredOptions.name == "Respec Voice")
 local showMicrophone = assert(checkboxes["Show microphone button"])
-assert(shortcut.label == "Hold to talk" and shortcut.default == 1 and shortcut:GetValue() == 1)
-assert(RespecVoiceDB.shortcut == 1 and not checkboxes["Hold left face button to talk"])
-assert(table.concat(shortcut.labels, ",") == "LB + X,LB + Y,LB + B,RB + X,RB + Y,RB + B,X alone,Off")
-assert(shortcut.tooltip:find("Hold to Talk") and shortcut.tooltip:find("action"))
+local shortcutLabels = { "LB + X", "LB + Y", "LB + B", "RB + X", "RB + Y", "RB + B", "X alone", "Off" }
 local X_ALONE, OFF = 7, 8
+local function shortcutRow(id)
+    return assert(checkboxes["[" .. shortcutLabels[id] .. "]"])
+end
+
+local function checkShortcut(expected)
+    for _, callback in ipairs(nextFrame) do callback() end
+    nextFrame = {}
+    assert(RespecVoiceDB.shortcut == expected)
+    for id, label in ipairs(shortcutLabels) do
+        local row, checked = shortcutRow(id), id == expected
+        assert(row.checked == checked, "wrong visible check for " .. label)
+        assert(row:GetValue() == checked, "wrong saved check for " .. label)
+    end
+end
+
+local function selectShortcut(id)
+    local row = shortcutRow(id)
+    if not row.checked then row:click() end
+    checkShortcut(id)
+end
+
+assert(#rows == 11 and rows[1] == showMicrophone and rows[2] == "Hold to talk  ·  Choose one")
+assert(rows[11] == "Release to review      A Send      B Back")
+checkShortcut(1)
+for id in ipairs(shortcutLabels) do
+    local row = shortcutRow(id)
+    assert(rows[id + 2] == row and row.default == (id == 1))
+    selectShortcut(id)
+    row:click()
+    checkShortcut(id)
+end
+showMicrophone:SetValue(false)
+for _, row in ipairs(rows) do
+    if type(row) == "table" then row:SetValue(row.default) end
+end
+checkShortcut(1)
+
+local function presetHelp() return shortcutRow(1).tooltip() end
+assert(presetHelp():find("Listening") and presetHelp():find("action"))
+assert(presetHelp():find("F7 / Ctrl-F8", 1, true) and presetHelp():find("overrides the preset"))
+primary = nil
+controller:event("UPDATE_BINDINGS")
+assert(presetHelp():find("Ctrl-F8", 1, true) and not presetHelp():find("F7", 1, true))
+secondary = nil
+controller:event("UPDATE_BINDINGS")
+assert(not presetHelp():find("overrides the preset"))
+primary, secondary = "F7", "CTRL-F8"
+controller:event("UPDATE_BINDINGS")
+checkShortcut(1)
+
 local tooltipLines = {}
 GameTooltip = {
     SetOwner = noop, SetText = noop, Show = noop,
     AddLine = function(_, line) tooltipLines[line] = true end,
 }
 mic:fire("OnEnter")
-assert(tooltipLines[shortcut.tooltip], "the mic tooltip should explain the gameplay shortcut")
+assert(tooltipLines["Selected preset · LB + X"] and tooltipLines[presetHelp()])
 assert(showMicrophone:GetValue() == true and mic:IsVisible())
 
 local bindings = assert(io.open(dir .. "Bindings.xml"))
@@ -498,7 +578,7 @@ local function west(down)
 end
 
 primary, secondary = nil, nil
-shortcut:SetValue(X_ALONE)
+selectShortcut(X_ALONE)
 focus = nil
 west(true)
 focus = elsewhere
@@ -671,7 +751,7 @@ west(false)
 west(true)
 expect("down")
 status("Listening")
-shortcut:SetValue(OFF)
+selectShortcut(OFF)
 expect("cancel")
 assert(focus == chat)
 west(false)
@@ -695,7 +775,7 @@ release()
 expect("up")
 chat:fire("OnKeyDown", "BACKSPACE")
 expect("cancel")
-shortcut:SetValue(X_ALONE)
+selectShortcut(X_ALONE)
 west(true)
 unchanged()
 west(false)
@@ -773,7 +853,7 @@ end
 local function checkWing(shoulder, face)
     if shoulder then
         assert(wing and wing.shoulder == shoulder and wing.face == face)
-        assert(wing.label == shortcut.labels[RespecVoiceDB.shortcut])
+        assert(wing.label == shortcutLabels[RespecVoiceDB.shortcut])
     else
         assert(not wing, "stale gameplay wing")
     end
@@ -781,7 +861,7 @@ end
 
 for index, shoulder in ipairs({ LB, RB }) do
     for slot, face in ipairs({ X, "PAD4", "PAD2" }) do
-        shortcut:SetValue((index - 1) * 3 + slot)
+        selectShortcut((index - 1) * 3 + slot)
         gameplay()
         checkWing()
         pad(shoulder)
@@ -826,7 +906,7 @@ for index, shoulder in ipairs({ LB, RB }) do
     end
 end
 clears = 0
-shortcut:SetValue(1)
+selectShortcut(1)
 gameplay()
 pad(X)
 pad(LB, X)
@@ -841,7 +921,7 @@ for _, block in ipairs({
     function(on) panel = on and elsewhere or nil end,
     function(on) focus = on and elsewhere or nil end,
     function(on) indices.PADLSHOULDER = on and 11 or 12 end,
-    function(on) shortcut:SetValue(on and 2 or 1) end,
+    function(on) selectShortcut(on and 2 or 1) end,
 }) do
     pad(LB, X)
     advance(0.45)
@@ -865,6 +945,9 @@ unchanged()
 pad(LB, X)
 advance(0.45)
 expect("down")
+shortcutRow(1):click()
+checkShortcut(1)
+unchanged()
 pad(LB)
 pad(LB, X)
 expect("cancel")
@@ -900,7 +983,7 @@ chat.text = ""
 chat:fire("OnTextChanged", true)
 advance(0.25)
 assert(not review, "empty chat prompted to send")
-shortcut:SetValue(X_ALONE)
+selectShortcut(X_ALONE)
 gameplay()
 west(true)
 west(false)
@@ -921,7 +1004,7 @@ for _, block in ipairs({
     function(on) WorldFrame.visible = not on end,
     function(on) focus = on and elsewhere or nil end,
     function(on) device = on and 2 or 1 end,
-    function(on) shortcut:SetValue(on and OFF or X_ALONE) end,
+    function(on) selectShortcut(on and OFF or X_ALONE) end,
 }) do
     west(true)
     block(true)
@@ -1127,7 +1210,7 @@ advance(2)
 expect("cancel")
 chat.SetText = clearSlash
 
-shortcut:SetValue(1)
+selectShortcut(1)
 gameplay()
 pad(LB)
 checkWing(LB, X)
@@ -1203,7 +1286,7 @@ assert(not review)
 unchanged()
 
 showMicrophone:SetValue(false)
-shortcut:SetValue(OFF)
+selectShortcut(OFF)
 primary, secondary, keyDown = nil, "CTRL-F8", true
 gameplay()
 modifier = "CTRL"
@@ -1242,13 +1325,13 @@ unchanged()
 secondary = nil
 
 local savedPreferences = RespecVoiceDB
-Settings = nil
 local function reload(db, expected)
     RespecVoiceDB = nil
     loadVoice("RespecVoice", voice)
     RespecVoiceDB = db
     controller:event("ADDON_LOADED", "RespecVoice")
     assert(RespecVoiceDB.shortcut == expected and RespecVoiceDB.holdLeftFaceButton == nil)
+    if Settings then checkShortcut(expected) end
 end
 reload({holdLeftFaceButton = false, showMicrophoneButton = false}, OFF)
 assert(not mic:IsVisible())
@@ -1264,6 +1347,7 @@ checkWing(RB, "PAD4")
 controller:event("PLAYER_LEAVING_WORLD")
 checkWing()
 pad()
+Settings = nil
 reload(savedPreferences, OFF)
 assert(not mic:IsVisible(), "the saved microphone preference was lost")
 controller:event("PLAYER_ENTERING_WORLD")
