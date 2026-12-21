@@ -41,10 +41,14 @@ capture() {
 }
 if [[ $2 == launcher ]]; then
     sleep 5
-    xdotool key --delay 250 Left Down Down Down Down
+    xdotool key --delay 250 Left
     capture settings
     xdotool key --delay 300 Escape Right Up Up
     capture addons
+    xdotool key Return
+    capture voice
+    xdotool key Return
+    capture languages
     xdotool key Return
     capture download
     xdotool key Return
@@ -55,6 +59,7 @@ if [[ $2 == launcher ]]; then
     done
     capture installed
     sha256sum "$model"
+    grep -qx 'on en' "$(dirname "$model")/settings"
     cp "$model" "$SPEECH_FIXTURE/model"
 else
     mkdir -p "$(dirname "$model")"

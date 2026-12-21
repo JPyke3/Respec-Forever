@@ -5,12 +5,7 @@ use super::menu::{Entry, Value};
 use super::*;
 use crate::launch::vela::{Blocker, Launch, Mode, Npu};
 use crate::launch::{LaunchChoice, LaunchPreferences};
-use crate::launcher::{ProtonPicker, Setting, SpeechDownload};
-use crate::speech::{self, Status};
-
-const SPEECH_TYPING: &str = "Speech typing";
-pub(super) const VOICE_HELP: &str =
-    "Optional add-on for local voice typing in WoW, with or without Respec enhancements.";
+use crate::launcher::{ProtonPicker, Setting};
 
 impl Setting {
     fn title(self) -> &'static str {
@@ -72,7 +67,7 @@ impl Setting {
     }
 }
 
-fn toggle(action: fn(bool) -> Action, current: bool) -> Vec<Entry<'static>> {
+pub(super) fn toggle(action: fn(bool) -> Action, current: bool) -> Vec<Entry<'static>> {
     [("Off", false), ("On", true)]
         .into_iter()
         .map(|(label, enabled)| Entry::new(label, action(enabled)).current(current == enabled))
@@ -106,8 +101,6 @@ pub(super) fn rows<'a>(launcher: &Launcher, page: &'a SettingsPage) -> Vec<Entry
                     .as_deref()
                     .map_or_else(|| tr("Automatic").into(), proton_name),
             );
-            let mut speech_row = Entry::new(SPEECH_TYPING, Action::SpeechTyping);
-            speech_row.value = speech_value(&launcher.speech_download);
             let mut rows = vec![
                 Entry::new("Graphics", Action::Graphics),
                 version,
@@ -116,7 +109,6 @@ pub(super) fn rows<'a>(launcher: &Launcher, page: &'a SettingsPage) -> Vec<Entry
                     EnhancementSlot::Dual => picker(Setting::Enhancements),
                 },
                 picker(Setting::Region),
-                speech_row,
             ];
             if launcher
                 .ready_game
@@ -144,7 +136,6 @@ pub(super) fn rows<'a>(launcher: &Launcher, page: &'a SettingsPage) -> Vec<Entry
             rows
         }
         SettingsPage::Experimental => vec![picker(Setting::Enhancements)],
-        SettingsPage::SpeechTyping => speech_rows(&launcher.speech_download),
         SettingsPage::Picker(setting) => setting.choices(launcher),
         SettingsPage::Proton(picker) => {
             let mut rows = vec![
@@ -179,7 +170,6 @@ pub(super) fn title(page: &SettingsPage) -> Option<&'static str> {
         SettingsPage::Root(_) => None,
         SettingsPage::Graphics => Some("Graphics"),
         SettingsPage::Experimental => Some("Experimental"),
-        SettingsPage::SpeechTyping => Some("Respec Voice"),
         SettingsPage::Picker(setting) => Some(setting.title()),
         SettingsPage::Proton(_) => Some(PROTON_VERSION),
     }
@@ -216,9 +206,6 @@ fn contextual_help(launcher: &Launcher, page: &SettingsPage) -> String {
     if let SettingsPage::Picker(Setting::Vela) = page {
         return vela_help(launcher);
     }
-    if matches!(page, SettingsPage::SpeechTyping) {
-        return speech_help(&launcher.speech_download);
-    }
     let setting = match (page, focus) {
         (_, Some(Action::Graphics)) => {
             return tr("Set frame rate, video memory and graphics options.").into();
@@ -228,9 +215,6 @@ fn contextual_help(launcher: &Launcher, page: &SettingsPage) -> String {
         }
         (_, Some(Action::Experimental)) => {
             return tr("Try the companion on one screen.").into();
-        }
-        (_, Some(Action::SpeechTyping)) => {
-            return tr(VOICE_HELP).into();
         }
         (_, Some(Action::Enhancements(false))) => {
             return tr("Only the companion and its add-ons stay off.").into();
@@ -269,76 +253,6 @@ fn contextual_help(launcher: &Launcher, page: &SettingsPage) -> String {
             },
         },
     }).into()
-}
-
-pub(super) fn speech_value(download: &SpeechDownload) -> Value<'static> {
-    Value::Text(
-        tr(match download {
-            SpeechDownload::Downloading(_) => "Downloading…",
-            SpeechDownload::Failed(_) => "Download failed",
-            SpeechDownload::Idle => match speech::status() {
-                Status::Missing => "Model required",
-                Status::Disabled => "Off",
-                Status::Ready => "On",
-                Status::Custom => "Custom model",
-            },
-        })
-        .into(),
-    )
-}
-
-pub(super) fn speech_rows(download: &SpeechDownload) -> Vec<Entry<'static>> {
-    match download {
-        SpeechDownload::Downloading(_) => {
-            let mut row = Entry::new("Whisper base.en", Action::DownloadSpeechModel);
-            row.enabled = false;
-            row.value = speech_value(download);
-            vec![row]
-        }
-        SpeechDownload::Failed(_) => vec![Entry::new("Try again", Action::DownloadSpeechModel)],
-        SpeechDownload::Idle => match speech::status() {
-            Status::Missing => vec![Entry::new(
-                "Download English model (60 MB)",
-                Action::DownloadSpeechModel,
-            )],
-            Status::Disabled => toggle(Action::SetSpeechTyping, false),
-            Status::Ready => toggle(Action::SetSpeechTyping, true),
-            Status::Custom => Vec::new(),
-        },
-    }
-}
-
-fn speech_help(download: &SpeechDownload) -> String {
-    let model = speech::status();
-    let status = match download {
-        SpeechDownload::Downloading(_) => {
-            tr("Downloading the English speech model. You can leave this page while it downloads.")
-                .into()
-        }
-        SpeechDownload::Failed(error) => tr_format(
-            "Could not download the speech model. {error}",
-            &[("error", error)],
-        ),
-        SpeechDownload::Idle => match model {
-            Status::Missing => tr("Download the English model to enable Respec Voice. The add-on installs when you select Play.").into(),
-            Status::Disabled => tr("The English model is downloaded. Turn Respec Voice on, then select Play to install the add-on.").into(),
-            Status::Ready => tr_format(
-                "Speech typing uses Whisper base.en on this device ({backend}). Changes apply the next time you select Play.",
-                &[("backend", &speech::backend())],
-            ),
-            Status::Custom => tr_format(
-                "Speech typing uses the model set by DSF_WHISPER_MODEL ({backend}).",
-                &[("backend", &speech::backend())],
-            ),
-        },
-    };
-    let help = match model {
-        Status::Ready | Status::Custom => {
-            "Hold LB + X. Speak when Listening appears. Release both and review. A sends. B goes back. Remap in WoW under Options > AddOns > Respec Voice."
-        }
-        _ => VOICE_HELP,
-    };
-    format!("{}\n{status}", tr(help))
 }
 
 fn proton_help(picker: &ProtonPicker) -> String {

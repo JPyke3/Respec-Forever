@@ -12,6 +12,7 @@ use crate::dependencies::{
 };
 use crate::launch::{Game, OptionalAddon, Settings};
 use crate::localization::tr;
+use crate::speech::Language;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Item {
@@ -74,10 +75,17 @@ pub(super) enum Event {
     Notices(Result<Vec<(&'static Package, Release)>, String>),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum VoicePage {
+    Options,
+    Languages,
+    ConfirmDownload(Language),
+}
+
 pub(super) enum Phase {
     Browse,
     Detail(Item),
-    SpeechTyping,
+    Voice(VoicePage),
     Picking,
     Inspecting,
     Review(Arc<Review>),
@@ -217,6 +225,10 @@ impl Manager {
         self.ticket.revision += 1;
         self.phase = phase;
         self.preferred = preferred;
+    }
+
+    pub(super) fn show_voice(&mut self, page: VoicePage) {
+        self.change_phase(Phase::Voice(page), None);
     }
 
     pub(super) fn preferred(&self) -> Option<Input> {
@@ -365,7 +377,7 @@ impl Manager {
     pub(super) fn back_shortcut(&self) -> Option<(Input, &'static str)> {
         let (command, label) = match &self.phase {
             Phase::Browse => (Command::Exit, "Back"),
-            Phase::Detail(_) | Phase::SpeechTyping => (Command::Back, "Back"),
+            Phase::Detail(_) | Phase::Voice(_) => (Command::Back, "Back"),
             Phase::Review(_) => (Command::CancelImport, "Cancel"),
             Phase::ConfirmRemoval(_) => (Command::KeepAddon, "Keep it"),
             Phase::Working {
@@ -509,7 +521,7 @@ impl Manager {
         }
         match (&self.phase, command) {
             (Phase::Browse, Command::OpenVoice) => {
-                self.change_phase(Phase::SpeechTyping, None);
+                self.show_voice(VoicePage::Options);
                 Task::none()
             }
             (_, Command::Open(item)) => {
@@ -630,7 +642,15 @@ impl Manager {
                 self.change_phase(Phase::Browse, Some(Command::Open(*item)));
                 Task::none()
             }
-            (Phase::SpeechTyping, Command::Back) => {
+            (Phase::Voice(VoicePage::ConfirmDownload(_)), Command::Back) => {
+                self.show_voice(VoicePage::Languages);
+                Task::none()
+            }
+            (Phase::Voice(VoicePage::Languages), Command::Back) => {
+                self.show_voice(VoicePage::Options);
+                Task::none()
+            }
+            (Phase::Voice(VoicePage::Options), Command::Back) => {
                 self.change_phase(Phase::Browse, Some(Command::OpenVoice));
                 Task::none()
             }

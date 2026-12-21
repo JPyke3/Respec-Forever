@@ -32,8 +32,9 @@ use crate::loading::LoadingScene;
 use crate::localization::{tr, tr_format};
 use crate::platform::{self, PadButton, PadInput};
 use crate::skin;
-use crate::speech;
+use crate::speech::{self, Language};
 
+use addons::VoicePage;
 use lower::LowerWindow;
 use session::{
     ArtHarvest, Event, MISSING_SAVED_FOLDER, Opening, Operation, Outcome, Paths, Preparation,
@@ -137,9 +138,10 @@ enum Action {
     Addon(addons::Input),
     Graphics,
     Experimental,
-    SpeechTyping,
-    DownloadSpeechModel,
-    SetSpeechTyping(bool),
+    SpokenLanguage,
+    SelectSpeechLanguage(Language),
+    DownloadSpeechModel(Language),
+    SetVoiceEnabled(bool),
     Pick(Setting),
     Region(Region),
     AddonAutoUpdate(bool),
@@ -241,17 +243,6 @@ enum Page {
 }
 
 impl Page {
-    fn speech_typing(&self) -> bool {
-        matches!(
-            self,
-            Self::Settings(SettingsPage::SpeechTyping)
-                | Self::Addons(addons::Manager {
-                    phase: addons::Phase::SpeechTyping,
-                    ..
-                })
-        )
-    }
-
     fn category(&self, overlay: Option<&Overlay>) -> Option<Category> {
         match (self, overlay) {
             (Self::Ready, None) => Some(Category::Game),
@@ -271,7 +262,6 @@ enum SettingsPage {
     Root(Option<PathBuf>),
     Graphics,
     Experimental,
-    SpeechTyping,
     Picker(Setting),
     Proton(ProtonPicker),
 }
@@ -311,8 +301,8 @@ enum AppUpdate {
 
 enum SpeechDownload {
     Idle,
-    Downloading(mpsc::Receiver<Result<(), String>>),
-    Failed(String),
+    Downloading(Language, mpsc::Receiver<Result<(), String>>),
+    Failed(Language, String),
 }
 
 impl AppUpdate {
@@ -779,7 +769,7 @@ impl Launcher {
                         launch::OptionalAddon::SmartGraphics => self.smart_graphics = enabled,
                     }
                 }
-                if !matches!(manager.phase, addons::Phase::SpeechTyping)
+                if !matches!(manager.phase, addons::Phase::Voice(_))
                     && !matches!(self.focus, Some(Action::Addon(input)) if manager.current(input))
                 {
                     self.focus = manager.preferred().map(Action::Addon);
@@ -970,10 +960,22 @@ impl Launcher {
                     Action::Region(Region::ALL[0])
                 }),
                 Page::Ready => Some(Action::Play),
-                Page::Addons(_) if self.page.speech_typing() => {
-                    view::settings::preferred(self, &SettingsPage::SpeechTyping)
-                }
-                Page::Addons(_) => None,
+                Page::Addons(ref manager) => match manager.phase {
+                    addons::Phase::Voice(VoicePage::Options) => match self.speech_download {
+                        SpeechDownload::Downloading(..) => None,
+                        SpeechDownload::Failed(language, _) => {
+                            Some(Action::DownloadSpeechModel(language))
+                        }
+                        SpeechDownload::Idle => Some(Action::SpokenLanguage),
+                    },
+                    addons::Phase::Voice(VoicePage::Languages) => {
+                        Some(Action::SelectSpeechLanguage(speech::language()))
+                    }
+                    addons::Phase::Voice(VoicePage::ConfirmDownload(language)) => {
+                        Some(Action::DownloadSpeechModel(language))
+                    }
+                    _ => None,
+                },
                 Page::Settings(ref page) => view::settings::preferred(self, page),
                 Page::Failed(_) | Page::RuntimeFailed(_) | Page::UpdateCheckFailed => {
                     Some(Action::Retry)
@@ -1046,7 +1048,14 @@ impl Launcher {
             if let Some(current) = self.category() {
                 return self.select_category(current.adjacent(button == PadButton::Right));
             }
-            if matches!(self.page, Page::Settings(_)) || self.page.speech_typing() {
+            if matches!(
+                self.page,
+                Page::Settings(_)
+                    | Page::Addons(addons::Manager {
+                        phase: addons::Phase::Voice(_),
+                        ..
+                    })
+            ) {
                 return Task::none();
             }
         }
@@ -1189,25 +1198,39 @@ impl Launcher {
                 self.show(Page::Settings(SettingsPage::Experimental));
                 Task::none()
             }
-            Action::SpeechTyping => {
-                self.show(Page::Settings(SettingsPage::SpeechTyping));
+            Action::SpokenLanguage => {
+                self.show_voice(VoicePage::Languages);
                 Task::none()
             }
-            Action::DownloadSpeechModel => {
-                self.settings_error = None;
+            Action::SelectSpeechLanguage(language) => {
+                if speech::status_for(language) == speech::Status::Missing {
+                    self.show_voice(VoicePage::ConfirmDownload(language));
+                } else if let Err(error) = speech::select(language) {
+                    self.focus = Some(action);
+                    self.settings_error = Some(tr_format(
+                        "Could not save the spoken language. {error}",
+                        &[("error", &error)],
+                    ));
+                } else {
+                    self.speech_download = SpeechDownload::Idle;
+                    self.show_voice(VoicePage::Options);
+                }
+                Task::none()
+            }
+            Action::DownloadSpeechModel(language) => {
+                self.show_voice(VoicePage::Options);
                 let (sender, result) = mpsc::channel();
                 self.speech_download = match thread::Builder::new()
                     .name("respec-speech-download".into())
                     .spawn(move || {
-                        let _ = sender.send(speech::download());
+                        let _ = sender.send(speech::download(language));
                     }) {
-                    Ok(_) => SpeechDownload::Downloading(result),
-                    Err(error) => SpeechDownload::Failed(error.to_string()),
+                    Ok(_) => SpeechDownload::Downloading(language, result),
+                    Err(error) => SpeechDownload::Failed(language, error.to_string()),
                 };
-                self.focus = None;
                 Task::none()
             }
-            Action::SetSpeechTyping(enabled) => {
+            Action::SetVoiceEnabled(enabled) => {
                 match speech::set_enabled(enabled) {
                     Ok(()) => {
                         if let Some((shortcut, _)) = self.back_shortcut() {
@@ -1217,7 +1240,7 @@ impl Launcher {
                     Err(error) => {
                         self.focus = Some(action);
                         self.settings_error = Some(tr_format(
-                            "Could not change speech typing. {error}",
+                            "Could not change Respec Voice. {error}",
                             &[("error", &error)],
                         ));
                     }
@@ -1462,13 +1485,30 @@ impl Launcher {
         )
     }
 
+    fn show_voice(&mut self, page: VoicePage) {
+        if let Page::Addons(manager) = &mut self.page {
+            manager.show_voice(page);
+            self.settings_error = None;
+            self.focus = None;
+        }
+    }
+
     fn activate_addon(&mut self, input: addons::Input) -> Task<Message> {
         let (Page::Addons(manager), Some(game)) = (&mut self.page, &self.ready_game) else {
             return Task::none();
         };
+        let return_focus = match (&manager.phase, input.command) {
+            (addons::Phase::Voice(VoicePage::ConfirmDownload(language)), addons::Command::Back) => {
+                Some(Action::SelectSpeechLanguage(*language))
+            }
+            (addons::Phase::Voice(VoicePage::Languages), addons::Command::Back) => {
+                Some(Action::SpokenLanguage)
+            }
+            _ => None,
+        };
         let task = manager.activate(input.command, game);
         self.settings_error = None;
-        self.focus = manager.preferred().map(Action::Addon);
+        self.focus = return_focus.or_else(|| manager.preferred().map(Action::Addon));
         Task::batch([task, view::reveal_focus()])
     }
 
@@ -1493,9 +1533,6 @@ impl Launcher {
             Page::Settings(SettingsPage::Graphics) => (self.settings_root(), Action::Graphics),
             Page::Settings(SettingsPage::Experimental) => {
                 (self.settings_root(), Action::Experimental)
-            }
-            Page::Settings(SettingsPage::SpeechTyping) => {
-                (self.settings_root(), Action::SpeechTyping)
             }
             Page::Settings(SettingsPage::Picker(Setting::Enhancements))
                 if self.displays.enhancement_slot() == EnhancementSlot::Single =>
@@ -1648,18 +1685,24 @@ impl Launcher {
     }
 
     fn poll_speech_download(&mut self) -> Task<Message> {
-        let SpeechDownload::Downloading(result) = &self.speech_download else {
+        let SpeechDownload::Downloading(language, result) = &self.speech_download else {
             return Task::none();
         };
         self.speech_download = match result.try_recv() {
             Ok(Ok(())) => SpeechDownload::Idle,
-            Ok(Err(error)) => SpeechDownload::Failed(error),
+            Ok(Err(error)) => SpeechDownload::Failed(*language, error),
             Err(mpsc::TryRecvError::Empty) => return Task::none(),
             Err(mpsc::TryRecvError::Disconnected) => {
-                SpeechDownload::Failed(tr("The download stopped unexpectedly.").into())
+                SpeechDownload::Failed(*language, tr("The download stopped unexpectedly.").into())
             }
         };
-        if self.page.speech_typing() {
+        if matches!(
+            self.page,
+            Page::Addons(addons::Manager {
+                phase: addons::Phase::Voice(_),
+                ..
+            })
+        ) {
             return view::reveal_focus();
         }
         Task::none()
@@ -2211,7 +2254,7 @@ mod tests {
             Action::Pick(Setting::Region)
         );
         assert_eq!(
-            navigate(&mut launcher, &[Down, Down, Accept]),
+            navigate(&mut launcher, &[Down, Accept]),
             Action::AddonAutoUpdate(false)
         );
         assert_eq!(
@@ -2493,76 +2536,99 @@ mod tests {
     }
 
     #[test]
-    fn speech_download_failure_stays_available_after_leaving_its_settings_page() {
+    fn voice_language_picker_wraps_and_back_restores_the_language_row() {
         let dir = tempfile::tempdir().unwrap();
         let mut launcher = ready(dir.path());
-        let (send, receive) = mpsc::channel();
-        launcher.speech_download = SpeechDownload::Downloading(receive);
+        let saved = speech::language();
         assert_eq!(
-            navigate(&mut launcher, &[Left, Down, Down, Down, Down]),
-            Action::SpeechTyping
+            navigate(&mut launcher, &[Right, Up, Up, Accept]),
+            Action::SpokenLanguage
         );
-        let _ = launcher.navigate(Accept);
-        assert!(view::actions(&launcher).is_empty());
-        let _ = launcher.activate(Action::DownloadSpeechModel);
         assert_eq!(
-            navigate(&mut launcher, &[Back, Up]),
-            Action::Pick(Setting::Region)
+            navigate(&mut launcher, &[Accept]),
+            Action::SelectSpeechLanguage(saved)
         );
-        send.send(Err("test download failure".into())).unwrap();
-        let _ = launcher.update(Message::Tick);
+        let mut seen = Vec::new();
+        for _ in 0..9 {
+            let choice = navigate(&mut launcher, &[Down]);
+            assert!(!seen.contains(&choice));
+            seen.push(choice);
+        }
         assert_eq!(
             launcher.focused_action(),
-            Some(Action::Pick(Setting::Region))
+            Some(Action::SelectSpeechLanguage(saved))
         );
-        assert_eq!(
-            navigate(&mut launcher, &[Down, Accept]),
-            Action::DownloadSpeechModel
-        );
-        assert_eq!(view::actions(&launcher), [Action::DownloadSpeechModel]);
-        assert_eq!(navigate(&mut launcher, &[Back]), Action::SpeechTyping);
+        for direction in [Left, Right] {
+            assert_eq!(
+                navigate(&mut launcher, &[direction]),
+                Action::SelectSpeechLanguage(saved)
+            );
+        }
+        assert_eq!(navigate(&mut launcher, &[Up, Back]), Action::SpokenLanguage);
+        assert_eq!(speech::language(), saved);
+        assert!(matches!(
+            navigate(&mut launcher, &[Back]),
+            Action::Addon(input) if input.command == addons::Command::OpenVoice
+        ));
+        assert_eq!(navigate(&mut launcher, &[Back]), Action::Play);
     }
 
     #[test]
-    fn respec_voice_in_addons_uses_the_shared_download_and_returns_to_the_catalog() {
+    fn backing_out_of_a_voice_download_restores_the_candidate_without_saving() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut launcher = ready(dir.path());
+        let saved = speech::language();
+        let target = if saved == Language::French {
+            Language::English
+        } else {
+            Language::French
+        };
+        let _ = navigate(&mut launcher, &[Right, Up, Up, Accept, Accept]);
+        launcher.show_voice(VoicePage::ConfirmDownload(target));
+        assert_eq!(
+            view::actions(&launcher),
+            [Action::DownloadSpeechModel(target)]
+        );
+        assert_eq!(
+            navigate(&mut launcher, &[Back]),
+            Action::SelectSpeechLanguage(target)
+        );
+        assert_eq!(navigate(&mut launcher, &[Back]), Action::SpokenLanguage);
+        assert_eq!(speech::language(), saved);
+    }
+
+    #[test]
+    fn voice_download_failure_keeps_its_language_after_leaving_the_page() {
         let dir = tempfile::tempdir().unwrap();
         let mut launcher = ready(dir.path());
         let (send, receive) = mpsc::channel();
-        launcher.speech_download = SpeechDownload::Downloading(receive);
-
-        assert!(matches!(
-            navigate(&mut launcher, &[Right]),
-            Action::Addon(input) if input.command == addons::Command::Open(addons::Item::Catalog(0))
-        ));
-        assert!(matches!(
-            navigate(&mut launcher, &[Up, Up]),
-            Action::Addon(input) if input.command == addons::Command::OpenVoice
-        ));
+        let target = Language::French;
+        launcher.speech_download = SpeechDownload::Downloading(target, receive);
+        let _ = navigate(&mut launcher, &[Right, Up, Up]);
         let _ = launcher.navigate(Accept);
         assert_eq!(launcher.category(), None);
         assert!(view::actions(&launcher).is_empty());
-
+        let _ = launcher.activate(Action::DownloadSpeechModel(target));
+        assert!(matches!(
+            navigate(&mut launcher, &[Back]),
+            Action::Addon(input) if input.command == addons::Command::OpenVoice
+        ));
         send.send(Err("test download failure".into())).unwrap();
         let _ = launcher.update(Message::Tick);
-        assert_eq!(view::actions(&launcher), [Action::DownloadSpeechModel]);
-        assert_eq!(launcher.focused_action(), Some(Action::DownloadSpeechModel));
-
-        let (shortcut, label) = launcher.back_shortcut().unwrap();
-        assert_eq!(label, "Back");
-        let _ = launcher.update(Message::Shortcut(launcher.page_epoch, shortcut));
-        assert_eq!(launcher.category(), Some(Category::Addons));
-        assert!(matches!(
-            launcher.focused_action(),
-            Some(Action::Addon(input)) if input.command == addons::Command::OpenVoice
-        ));
-        assert_eq!(navigate(&mut launcher, &[Back]), Action::Play);
-
         assert_eq!(
-            navigate(&mut launcher, &[Left, Down, Down, Down, Down, Accept]),
-            Action::DownloadSpeechModel
+            navigate(&mut launcher, &[Accept]),
+            Action::DownloadSpeechModel(target)
         );
-        assert_eq!(navigate(&mut launcher, &[Back]), Action::SpeechTyping);
-        assert_eq!(launcher.category(), Some(Category::Settings));
+        assert_eq!(navigate(&mut launcher, &[Up]), Action::SpokenLanguage);
+        assert_eq!(
+            navigate(&mut launcher, &[Accept, Back]),
+            Action::SpokenLanguage
+        );
+        assert_eq!(
+            navigate(&mut launcher, &[Down]),
+            Action::DownloadSpeechModel(target)
+        );
+        assert_eq!(navigate(&mut launcher, &[Back, Back]), Action::Play);
     }
 
     #[test]

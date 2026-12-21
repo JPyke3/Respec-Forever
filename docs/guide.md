@@ -154,11 +154,15 @@ When you press **Send**, the add-on writes the message text and destination to t
 
 ### Speech typing
 
-Before you play, open **Add-ons → Respec Voice → Download English model (60 MB)**. **Settings → Speech typing** opens the same controls. Respec verifies Whisper base.en and turns on dictation. Choose **Off** to keep the model for later. The AppImage includes the recognizer. Your system needs PipeWire’s `pw-record`.
+Before you play, open **Add-ons → Respec Voice → Spoken language**. Choose the language you’ll speak. This leaves the launcher and WoW languages alone. If you need a model, review the download and choose **Download and enable (60 MB)**. Respec verifies the file before switching. Choose **Off** to keep the model for later.
+
+English uses Whisper base.en. Spanish, French, German, Italian, Portuguese, Russian, Korean and Chinese share one multilingual Whisper base download. Once a model is installed, you can switch between its languages offline. The AppImage includes the recognizer. Your system needs PipeWire’s `pw-record`.
 
 **In WoW**, hold **LB**, then hold **X** (the left face button on Odin) for about half a second. A microphone marks the shortcut on the action bar if the slot is free. Speak when **Listening** appears, then release both buttons to open chat and draft your message.
 
 Wait for the transcript to finish and check the text and destination. In WoW's gamepad chat, press **A** to send or **B** to go back and keep the draft. The button hints follow the chat window and hide if there is no room around it.
+
+**For a command**, start with “slash” and say the command and its arguments. “Slash wave” drafts `/wave`. “Slash invite Aurora” drafts `/invite Aurora`. You can use WoW and add-on commands. Speak the command name your game accepts and check any names or targets before pressing **A**. Releasing the button never runs the command. In companion Chat, copy a command into WoW to use it.
 
 To remap the shortcut, open **Options → AddOns → Respec Voice**. Under **Hold to talk**, move up or down with the D-pad and press **A** to select one choice. Pair **LB** or **RB** with **X**, **Y**, or **B**, or choose **X** alone or **Off**. The default is **LB + X**. WoW also receives the presses, so an assigned targeting action can still fire. A custom **Respec Voice → Hold to Talk** assignment in **Key Bindings** takes precedence over the selected preset.
 
@@ -168,7 +172,7 @@ Respec Voice uses WoW's default `/` binding to open chat. If you changed that bi
 
 Live captions appear over WoW as you speak, including when you start from gameplay. In companion Chat they appear in the draft area. Words can change as Whisper hears more. Release to get an editable draft. Check names before you send it. Closing WoW chat cancels dictation. In companion Chat, **Back**, **Escape** or **Cancel** discards the recording or restores the previous draft.
 
-Audio stays on your device. Respec removes temporary recordings and transcripts after use. On compatible Snapdragon handhelds the Hexagon build tries the NPU and retries on the CPU if it fails. To use a local multilingual model instead, set `DSF_WHISPER_MODEL` to its absolute path. This overrides the launcher setting.
+Audio stays on your device. Respec removes temporary recordings and transcripts after use. On compatible Snapdragon handhelds the Hexagon build tries the NPU and retries on the CPU if it fails. To use a local multilingual model, set `DSF_WHISPER_MODEL` to its absolute path. A custom model uses automatic detection until you pick a spoken language. Choose a language the model supports.
 
 ### Steam shortcut settings
 

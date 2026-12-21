@@ -1,6 +1,7 @@
 mod crossbar;
 mod menu;
 pub(super) mod settings;
+mod voice;
 
 use std::sync::LazyLock;
 use std::time::Instant;
@@ -87,6 +88,7 @@ pub(super) fn reveal_focus() -> Task<Message> {
                 self.focused = Some(bounds);
             } else if id == Some(&Id::new(menu::LEAD)) {
                 self.lead = Some(bounds.height);
+                self.focused.get_or_insert(bounds);
             } else {
                 children(self);
             }
@@ -280,7 +282,7 @@ fn addon_page<'a>(
     let muted =
         |value: String| styled_body_text(value, layout).color(crossbar::IVORY.scale_alpha(0.84));
     let title = match &manager.phase {
-        Phase::Browse | Phase::Detail(_) | Phase::SpeechTyping => {
+        Phase::Browse | Phase::Detail(_) | Phase::Voice(_) => {
             unreachable!("rendered by the category bar")
         }
         Phase::Picking => {

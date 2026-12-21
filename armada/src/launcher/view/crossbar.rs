@@ -1,6 +1,5 @@
 use std::borrow::Cow;
 
-use super::super::SpeechDownload;
 use super::super::addons::Item;
 use super::super::artwork::Asset;
 use super::*;
@@ -164,7 +163,7 @@ fn hint(launcher: &Launcher) -> &str {
             }
             match action {
                 Some(Action::Addon(input)) if input.command == Command::OpenVoice => {
-                    settings::VOICE_HELP
+                    voice::CATALOG_HELP
                 }
                 Some(Action::Addon(input)) if input.command == Command::PickZip => {
                     "Select trusted ZIP files to review before importing."
@@ -225,23 +224,24 @@ struct Menu<'a> {
     warning: bool,
 }
 
-fn settings_menu(launcher: &Launcher, page: &SettingsPage) -> Menu<'static> {
-    Menu {
-        title: settings::title(page).map(|title| Cow::Borrowed(tr(title))),
-        help: Cow::Owned(settings::help(launcher, page)),
-        warning: launcher.settings_error.is_some()
-            || (matches!(page, SettingsPage::SpeechTyping)
-                && matches!(launcher.speech_download, SpeechDownload::Failed(_))),
-    }
-}
-
 fn menu_for(launcher: &Launcher, mode: ScreenMode) -> Option<Menu<'_>> {
     match &launcher.page {
-        Page::Settings(page) => Some(settings_menu(launcher, page)),
+        Page::Settings(page) => Some(Menu {
+            title: settings::title(page).map(|title| Cow::Borrowed(tr(title))),
+            help: Cow::Owned(settings::help(launcher, page)),
+            warning: launcher.settings_error.is_some(),
+        }),
         Page::Addons(Manager {
-            phase: Phase::SpeechTyping,
+            phase: Phase::Voice(page),
             ..
-        }) => Some(settings_menu(launcher, &SettingsPage::SpeechTyping)),
+        }) => {
+            let (help, warning) = voice::help(launcher, *page);
+            Some(Menu {
+                title: Some(Cow::Borrowed(voice::title(*page))),
+                help: Cow::Owned(help),
+                warning,
+            })
+        }
         Page::Addons(
             manager @ Manager {
                 phase: Phase::Detail(item),

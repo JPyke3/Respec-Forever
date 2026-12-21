@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use super::{Language, Recognition};
+
 pub(crate) struct Talk {
     session: Option<Session>,
 }
@@ -21,7 +23,7 @@ struct Preview {
 
 struct Files {
     dir: tempfile::TempDir,
-    model: PathBuf,
+    recognition: Recognition,
     recognizer: PathBuf,
 }
 
@@ -75,11 +77,15 @@ impl Talk {
         Self::record(
             Path::new("pw-record"),
             crate::speech::recognizer(),
-            crate::speech::model()?,
+            super::recognition()?,
         )
     }
 
-    fn record(recorder: &Path, recognizer: PathBuf, model: PathBuf) -> Result<Self, &'static str> {
+    fn record(
+        recorder: &Path,
+        recognizer: PathBuf,
+        recognition: Recognition,
+    ) -> Result<Self, &'static str> {
         let dir = tempfile::tempdir().map_err(|_| "Cannot create a private recording.")?;
         let recorder = local(recorder)
             .args(["--rate=16000", "--channels=1", "--format=s16"])
@@ -90,7 +96,7 @@ impl Talk {
             session: Some(Session {
                 files: Files {
                     dir,
-                    model,
+                    recognition,
                     recognizer,
                 },
                 stage: Stage::Recording {
@@ -293,6 +299,24 @@ fn pcm_start(wav: &[u8]) -> Option<usize> {
     }
 }
 
+impl Pass {
+    fn configure_decoder(self, command: &mut Command, bytes: u64, accelerated: bool) -> u64 {
+        const FULL_CONTEXT: u64 = 0;
+        let frames = bytes.div_ceil(640);
+        let context = if accelerated && (matches!(self, Self::Final) || frames > 150) {
+            FULL_CONTEXT
+        } else {
+            (frames + 250).next_multiple_of(128).clamp(512, 1500)
+        };
+        if matches!(self, Self::Preview) || context == FULL_CONTEXT {
+            command.args(["-bs", "1", "-bo", "1", "-sns"]);
+        } else {
+            command.args(["-bs", "3"]);
+        }
+        context
+    }
+}
+
 impl Files {
     fn path(&self, pass: Pass) -> PathBuf {
         match pass {
@@ -309,37 +333,28 @@ impl Files {
         if accelerated {
             super::configure_accelerator(&mut command);
         }
-        if self
-            .model
-            .file_name()
-            .is_some_and(|name| name == super::MODEL)
+        let Recognition { model, language } = &self.recognition;
+        if *language == Some(Language::English)
+            && model
+                .file_name()
+                .is_some_and(|name| name == super::ENGLISH.name)
         {
-            command.args(["--prompt", "World of Warcraft. Raid, party, group, summon, invite, healer, mana, tank, dungeon, quest, pull, loot, guild, boss, Stormwind, Orgrimmar, Azeroth."]);
+            command.args([
+                "--prompt",
+                "World of Warcraft. Slash dance. Slash invite. Slash follow. Slash reload. \
+                 Slash party. Slash whisper. Slash target. Raid, healer, mana, tank, dungeon, \
+                 quest, guild, boss, loot, pull, training dummy, Stormwind, Azeroth.",
+            ]);
         }
-        // Short windows can make Whisper repeat a phrase at the edge of the clip.
-        // Keep the first three seconds fast, then use full context on Hexagon.
-        let frames = bytes.div_ceil(640);
-        let context = if frames <= 150 {
-            384
-        } else if accelerated {
-            0
-        } else {
-            (frames + 250).next_multiple_of(128).min(1500)
-        };
-        // With the full window, use the same greedy decoder for captions and drafts.
-        if matches!(pass, Pass::Preview) || context == 0 {
-            command.args(["-bs", "1", "-bo", "1", "-sns"]);
-        } else {
-            command.args(["-bs", "3"]);
-        }
+        let context = pass.configure_decoder(&mut command, bytes, accelerated);
         let child = command
             .current_dir(path)
             .arg("-m")
-            .arg(&self.model)
+            .arg(model)
             .args(["-ac", &context.to_string(), "-nf", "-t", "4"])
             .args([
                 "-l",
-                "auto",
+                language.map_or("auto", Language::code),
                 "-f",
                 "speech.wav",
                 "-nt",
@@ -407,7 +422,8 @@ impl Decode {
         if !text.chars().any(char::is_alphanumeric) {
             return Err("No speech detected.");
         }
-        Ok(Some(text))
+        let language = files.recognition.language.map_or("auto", Language::code);
+        Ok(Some(super::commands::normalize(text, language)))
     }
 }
 
@@ -449,13 +465,21 @@ mod tests {
         let recognizer = helper(
             dir.path(),
             "cpu",
-            "test ! -e draft.txt && cat speech.wav > draft.txt",
+            r#"
+            case " $* " in *" --prompt "*) exit 1 ;; esac
+            case " $* " in *" -l fr "*) ;; *) exit 1 ;; esac
+            test ! -e draft.txt
+            cat speech.wav > draft.txt
+            "#,
         );
         let mut talk = Talk {
             session: Some(Session {
                 files: Files {
                     dir,
-                    model: "model.bin".into(),
+                    recognition: Recognition {
+                        model: super::super::ENGLISH.name.into(),
+                        language: Some(Language::French),
+                    },
                     recognizer,
                 },
                 stage: Stage::Final(Decode {
@@ -470,6 +494,17 @@ mod tests {
     }
 
     fn recording(temp: &Path, script: &str) -> (Talk, PathBuf) {
+        recording_with(
+            temp,
+            script,
+            Recognition {
+                model: super::super::ENGLISH.name.into(),
+                language: Some(Language::English),
+            },
+        )
+    }
+
+    fn recording_with(temp: &Path, script: &str, recognition: Recognition) -> (Talk, PathBuf) {
         let mic = helper(
             temp,
             "recorder",
@@ -481,7 +516,7 @@ mod tests {
         "#,
         );
         let decoder = helper(temp, "decoder", script);
-        let talk = Talk::record(&mic, decoder, super::super::MODEL.into()).unwrap();
+        let talk = Talk::record(&mic, decoder, recognition).unwrap();
         let path = talk.session.as_ref().unwrap().files.dir.path().to_owned();
         until(|| path.join("speech.wav.pid").exists());
         (talk, path)
@@ -552,8 +587,9 @@ mod tests {
         let (mut talk, path) = recording(
             temp.path(),
             r#"
+            case " $* " in *" -l en "*) ;; *) exit 1 ;; esac
             case " $* " in
-              *" --prompt "*" -bs 1 "*" -ac 384 "*)
+              *" --prompt "*" -bs 1 "*" -ac 512 "*)
                 bytes=$(wc -c < speech.wav)
                 test "$(od -An -tu4 -j4 -N4 speech.wav)" -eq "$((bytes - 8))"
                 test "$(od -An -tu4 -j50 -N4 speech.wav)" -eq "$((bytes - 54))"
@@ -596,6 +632,37 @@ mod tests {
     }
 
     #[test]
+    fn language_selection_during_recording_preserves_both_passes() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let model = dir.join(super::super::MULTILINGUAL.name);
+        fs::File::create(&model)
+            .unwrap()
+            .set_len(super::super::MULTILINGUAL.size)
+            .unwrap();
+        super::super::select_in(dir, Language::French, false).unwrap();
+        let (mut talk, path) = recording_with(
+            dir,
+            r#"
+            case " $* " in *" --prompt "*) exit 1 ;; esac
+            case " $* " in *" -m "*"ggml-base-q5_1.bin -ac "*" -l fr "*) ;; *) exit 1 ;; esac
+            case " $* " in
+              *" -bs 1 "*) echo 'Barre oblique saluer.' > draft.txt ;;
+              *" -bs 3 "*) echo 'Barre oblique saluer Luc' > draft.txt ;;
+              *) exit 1 ;;
+            esac
+            "#,
+            super::super::resolve(dir, None).unwrap(),
+        );
+        super::super::select_in(dir, Language::German, false).unwrap();
+        start_audio(&path, 1024);
+        await_preview(&mut talk, "/saluer");
+        append_audio(&path);
+        talk.release();
+        assert_eq!(finish(&mut talk).unwrap(), "/saluer Luc");
+    }
+
+    #[test]
     fn silence_is_skipped_and_cancelling_reaps_both_children() {
         let temp = tempfile::tempdir().unwrap();
         let (mut talk, path) = recording(temp.path(), "echo $$ > ../pending; exec sleep 60");
@@ -620,12 +687,12 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let (mut talk, path) = recording(
             temp.path(),
-            "test -d ../preview && echo complete > draft.txt",
+            "test -d ../preview && echo 'Slash wave.' > draft.txt",
         );
         start_audio(&path, 1024);
-        await_preview(&mut talk, "complete");
+        await_preview(&mut talk, "/wave");
         talk.release();
-        assert_eq!(finish(&mut talk).unwrap(), "complete");
+        assert_eq!(finish(&mut talk).unwrap(), "/wave");
         assert!(!path.exists());
     }
 
