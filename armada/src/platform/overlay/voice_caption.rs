@@ -125,7 +125,7 @@ mod tests {
     use super::*;
     use x11rb::protocol::{
         shape::{ConnectionExt as _, SK},
-        xproto::ConnectionExt as _,
+        xproto::{ConnectionExt as _, CreateWindowAux, InputFocus, WindowClass},
     };
 
     #[test]
@@ -145,8 +145,36 @@ mod tests {
     fn live_voice_caption_on_x11() {
         let (conn, index) = x11rb::connect(None).unwrap();
         let screen = &conn.setup().roots[index];
-        let focus = || conn.get_input_focus().unwrap().reply().unwrap().focus;
-        let before = focus();
+        let (x, y) = (screen.width_in_pixels / 8, screen.height_in_pixels / 8);
+        let (width, height) = (screen.width_in_pixels / 2, screen.height_in_pixels / 2);
+        let frame = conn.generate_id().unwrap();
+        let game = conn.generate_id().unwrap();
+        for (window, parent, left, top) in [
+            (frame, screen.root, x as i16, y as i16),
+            (game, frame, 0, 0),
+        ] {
+            conn.create_window(
+                x11rb::COPY_DEPTH_FROM_PARENT,
+                window,
+                parent,
+                left,
+                top,
+                width,
+                height,
+                0,
+                WindowClass::INPUT_OUTPUT,
+                x11rb::COPY_FROM_PARENT,
+                &CreateWindowAux::new(),
+            )
+            .unwrap()
+            .check()
+            .unwrap();
+            conn.map_window(window).unwrap().check().unwrap();
+        }
+        conn.set_input_focus(InputFocus::PARENT, game, x11rb::CURRENT_TIME)
+            .unwrap()
+            .check()
+            .unwrap();
         let _caption = VoiceCaption::show("Wait for the healer before we pull").unwrap();
         let tree = conn.query_tree(screen.root).unwrap().reply().unwrap();
         let window = *tree.children.last().unwrap();
@@ -156,11 +184,11 @@ mod tests {
             .reply()
             .unwrap();
         assert!(input.rectangles.is_empty());
-        assert_eq!(focus(), before);
+        assert_eq!(conn.get_input_focus().unwrap().reply().unwrap().focus, game);
         let rect = conn.get_geometry(window).unwrap().reply().unwrap();
-        assert!(rect.width < screen.width_in_pixels);
-        assert_eq!(rect.x as u16, (screen.width_in_pixels - rect.width) / 2);
-        assert!(rect.y as u16 > screen.height_in_pixels / 2);
+        assert!(rect.width < width);
+        assert_eq!(rect.x as u16, x + (width - rect.width) / 2);
+        assert_eq!(rect.y as u16 + rect.height, y + height - height / 4);
         std::thread::sleep(std::time::Duration::from_secs(5));
     }
 }
