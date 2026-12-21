@@ -8,7 +8,7 @@ use super::typing::{self, Editor, Options, Pick};
 use crate::companion::focus::{button as press, button_with_id, confirm_button, press_button};
 use crate::input_controls::{
     InputControls,
-    book::chat::{Channel, MAX_BYTES as MAX_DRAFT_BYTES, validate as validate_draft},
+    book::chat::{Channel, MAX_BYTES as MAX_DRAFT_BYTES, is_command, validate_draft},
 };
 use crate::keyboard::{self, Board};
 use crate::localization::tr;
@@ -34,6 +34,7 @@ const CHAT_DRAFT_PX: f32 = 16.0 * THOR_ANDROID_SP_TO_PX;
 const DRAFT_LINE_HEIGHT: f32 = 1.3;
 const DRAFT_PADDING_PX: f32 = 5.0;
 const DRAFT_HEIGHT_PX: f32 = 2.0 * (CHAT_DRAFT_PX * DRAFT_LINE_HEIGHT + DRAFT_PADDING_PX);
+const COPY_HINT: &str = "Copy the draft and paste it into chat in WoW.";
 pub(crate) const POD_TYPE_FOCUS: &str = "single-type";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -332,7 +333,7 @@ impl State {
         self.park(self.tabs.target());
         self.review = Some(target);
         self.draft.set(&words);
-        self.status = "Review the transcript before sending.";
+        self.status = "";
     }
 
     pub(crate) fn mark_read(&mut self) {
@@ -527,6 +528,7 @@ impl State {
             Message::Send(capture, channel, body) => {
                 if self.menu.is_none()
                     && self.copy_whisper.is_none()
+                    && !is_command(&body)
                     && channel == self.target()
                     && body == self.draft.text()
                     && self.tabs.can.allows(&channel)
@@ -689,6 +691,7 @@ impl State {
             .as_ref()
             .map_or(&self.draft, |speech| &speech.preview);
         let draft = editor.text();
+        let command = is_command(&draft);
         let error = (self.talk.is_none() && !draft.is_empty())
             .then(|| validate_draft(&draft).err())
             .flatten();
@@ -706,18 +709,23 @@ impl State {
             .map(|name| format!("Paste the draft into a whisper to {name} in WoW."));
         let status = if !self.status.is_empty() {
             self.status
+        } else if command {
+            COPY_HINT
+        } else if self.review.is_some() {
+            "Review the transcript before sending."
         } else if let Some(hint) = &hint {
             hint
         } else if !self.tabs.can.allows(&self.target()) {
             "This chat is no longer available."
         } else if controls.is_none() {
-            "Copy the draft and paste it into chat in WoW."
+            COPY_HINT
         } else if capture.is_none() {
             "Waiting for WoW chat…"
         } else {
             "Choose Send to post this message in WoW."
         };
-        let send = controls.filter(|_| self.copy_whisper.is_none()).map(|_| {
+        let copy_only = command || self.copy_whisper.is_some();
+        let send = controls.filter(|_| !copy_only).map(|_| {
             let button = action(text(tr("Send")).size(16).center(), true);
             if let Some(capture) =
                 capture.filter(|_| can_copy && self.tabs.can.allows(&self.target()))
@@ -1091,6 +1099,40 @@ mod tests {
         assert!(chat.copy_whisper.is_none());
         assert_eq!(chat.target(), recipient);
         assert_eq!(chat.draft.text(), "One moment");
+    }
+
+    #[test]
+    fn a_spoken_command_can_be_edited_and_copied_without_losing_the_previous_draft() {
+        use iced::futures::{StreamExt, executor::block_on};
+        use iced_runtime::{Action::Clipboard, clipboard::Action::Write, task::into_stream};
+
+        let mut chat = State::default();
+        chat.draft.set("Ready");
+        chat.heard(Channel::Say, "/invite B".into());
+        act(&mut chat, Message::Edit(Action::Edit(Edit::Insert('o'))));
+        let mut copy = into_stream(chat.update(Message::Copy, None, Options::default())).unwrap();
+        assert!(matches!(
+            block_on(copy.next()),
+            Some(Clipboard(Write { contents, .. })) if contents == "/invite Bo"
+        ));
+        act(&mut chat, Message::CancelSpeech);
+        assert_eq!(chat.draft.text(), "Ready");
+    }
+
+    #[test]
+    fn copying_commands_requires_one_plain_line_of_at_most_255_bytes() {
+        use iced_runtime::task::into_stream;
+
+        let mut chat = State::default();
+        let mut copy = |text: &str| {
+            chat.draft.set(text);
+            into_stream(chat.update(Message::Copy, None, Options::default())).is_some()
+        };
+        assert!(copy(&format!("/{}", "é".repeat(127))));
+        assert!(copy("  /2 Hi!"));
+        assert!(!copy(&format!("/a{}", "é".repeat(127))));
+        assert!(!copy("/wave\n/dance"));
+        assert!(!copy("/say |cffff0000red"));
     }
 
     #[test]

@@ -123,6 +123,21 @@ local function leaveBox(box)
     cancelForBox(box)
 end
 
+-- WoW sets chatType before replacing a typed channel prefix with its message.
+local function channelSelected(box, name, kind)
+    if name ~= "chatType" or not session or session.phase ~= "processing" or session.box ~= box then return end
+    session.route = nil
+    local command, message = box:GetText():match("^(/%S+)%s+(.*)$")
+    if not command or not kind or focusedChat() ~= box then return end
+    if kind == "WHISPER" or kind == "BN_WHISPER" then
+        local target = box:GetAttribute("tellTarget")
+        if type(target) == "string" and message:sub(1, #target + 1):lower() == target:lower() .. " " then
+            message = message:sub(#target + 2)
+        end
+    end
+    session.route = { kind = kind, message = message }
+end
+
 local function textChanged(box, userInput)
     if not session or session.box ~= box then return end
     if session.phase == "opening" then
@@ -134,12 +149,15 @@ local function textChanged(box, userInput)
         end
         return
     end
-    if session.phase == "listening" or not userInput then
-        cancel()
-    else
-        -- Printable WM_CHAR arrives without OnKeyDown. Let the full batch reach chat.
-        session.quietUntil = GetTime() + CHAR_QUIET_SECONDS
+    if session.phase == "listening" then return cancel() end
+    if not userInput then
+        local route = session.route
+        if not route or focusedChat() ~= box or box:GetAttribute("chatType") ~= route.kind
+            or box:GetText() ~= route.message then return cancel() end
+        session.route = nil
     end
+    -- Printable WM_CHAR arrives without OnKeyDown. Let the full batch reach chat.
+    session.quietUntil = GetTime() + CHAR_QUIET_SECONDS
 end
 
 local function watch(box)
@@ -149,6 +167,7 @@ local function watch(box)
             box:HookScript("OnHide", leaveBox)
             box:HookScript("OnMouseDown", cancelForBox)
             box:HookScript("OnKeyDown", cancelForBox)
+            box:HookScript("OnAttributeChanged", channelSelected)
             box:HookScript("OnTextChanged", textChanged)
         end)
     end

@@ -52,6 +52,10 @@ pub(crate) enum TouchKey {
     Escape,
 }
 
+fn printable(ch: char) -> bool {
+    !ch.is_control() && (ch == ' ' || !ch.is_whitespace())
+}
+
 const KEYBOARD_BUSY: &str = "WoW’s keyboard is busy. Reopen it before typing again.";
 const KEYBOARD_CLOSED: &str = "WoW’s keyboard is closed.";
 const KEYBOARD_FAILED: &str = "The game keyboard could not reach the running WoW window.";
@@ -711,7 +715,7 @@ impl PostChannel<'_> {
         text: &str,
         mut focused: impl FnMut() -> bool,
     ) -> io::Result<()> {
-        if text.len() > 255 || text.starts_with('/') || text.chars().any(char::is_control) {
+        if text.len() > 255 || !text.chars().all(printable) {
             return Err(io::Error::other("Invalid chat draft."));
         }
         let started = SystemTime::now();
@@ -737,11 +741,7 @@ impl PostChannel<'_> {
         expires: SystemTime,
     ) -> io::Result<()> {
         let (kind, value): (u32, u32) = match key {
-            TouchKey::Character(character)
-                if !character.is_control() && (character == ' ' || !character.is_whitespace()) =>
-            {
-                (0, character.into())
-            }
+            TouchKey::Character(character) if printable(character) => (0, character.into()),
             TouchKey::Character(_) => return Err(io::Error::other("Unsupported keyboard key.")),
             TouchKey::Backspace => (1, 8),
             TouchKey::Tab => (1, 9),
@@ -1055,16 +1055,33 @@ dd if="$pipe" bs=4096 count=1 status=none >> "$CAPTURE"
         keyboard
             .open_chat_slash(now, now + POST_TIME, || true)
             .unwrap();
-        for invalid in ["/quit", "ok\r", "\n", &"x".repeat(256)] {
+        for invalid in [
+            "/quit\r",
+            "ok\n",
+            "/w\u{2028}Ada",
+            &format!("/a{}", "é".repeat(127)),
+        ] {
             assert!(keyboard.type_draft(invalid, || true).is_err());
         }
-        keyboard.type_draft("ok", || true).unwrap();
+        keyboard.type_draft("/w Bo", || true).unwrap();
         let packets = fs::read(&fixture.capture).unwrap();
         let keys: Vec<_> = packets
             .chunks_exact(PACKET_SIZE)
             .map(|packet| (packet[20], packet[24]))
             .collect();
-        assert_eq!(keys, [(2, 0), (3, 0), (2, 0), (0, b'o'), (0, b'k')]);
+        assert_eq!(
+            keys,
+            [
+                (2, 0),
+                (3, 0),
+                (2, 0),
+                (0, b'/'),
+                (0, b'w'),
+                (0, b' '),
+                (0, b'B'),
+                (0, b'o')
+            ]
+        );
         assert!(!fixture.capture.with_extension("closed").exists());
     }
 

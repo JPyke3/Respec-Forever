@@ -72,6 +72,7 @@ end
 
 local chat, elsewhere = widget(), widget()
 function chat:GetText() return self.text end
+function chat:GetAttribute(key) return self[key] end
 local function openNativeChat() focus, active = chat, chat end
 local wing, review
 local voice = {
@@ -465,6 +466,44 @@ expect("up")
 chat:fire("OnTextChanged", false)
 expect("cancel")
 assert(focus == chat)
+
+local function routeDraft(prefix, kind, target, body)
+    chat.text = ""
+    press()
+    expect("down")
+    release()
+    expect("up")
+    chat.text = prefix .. body
+    chat.chatType, chat.tellTarget = kind, target
+    chat:fire("OnAttributeChanged", "chatType", kind)
+    chat.text = body
+    chat:fire("OnTextChanged", false)
+    unchanged()
+end
+
+routeDraft("/party ", "PARTY", nil, "")
+chat.text = "Wait for the healer."
+chat:fire("OnTextChanged", true)
+advance(0.3)
+assert(review == chat and chat.text == "Wait for the healer.")
+unchanged()
+routeDraft("/whisper Ada ", "WHISPER", "Ada", "Hello")
+advance(0.3)
+assert(review == chat and chat.text == "Hello")
+unchanged()
+routeDraft("/2 ", "CHANNEL", nil, "")
+chat:fire("OnTextChanged", false)
+expect("cancel")
+press()
+expect("down")
+release()
+expect("up")
+chat.text = "/party Wait"
+chat:fire("OnAttributeChanged", "chatType", "PARTY")
+chat.text = "Replaced by another add-on"
+chat:fire("OnTextChanged", false)
+expect("cancel")
+chat.text = "private draft café"
 
 press()
 expect("down")
