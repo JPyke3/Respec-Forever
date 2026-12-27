@@ -487,10 +487,7 @@ local function spawnsFrom(sp, into)
                 if #into >= QDB_MAX_SPOTS then return end
                 local x, y = type(c) == "table" and c[1], type(c) == "table" and c[2]
                 if type(x) == "number" and type(y) == "number" and x >= 0 and y >= 0 then
-                    local okE, fx, fy = pcall(qdb.L.EraToForever, area, x, y)
-                    if okE and type(fx) == "number" and type(fy) == "number" and fx >= 0 and fy >= 0 then
-                        into[#into + 1] = { m = m, x = fx / 100, y = fy / 100 }
-                    end
+                    into[#into + 1] = { m = m, x = x / 100, y = y / 100 }
                 end
             end
         end
@@ -1191,10 +1188,7 @@ local function spotHere(db, id, here)
                 local x, y = type(c) == "table" and c[1], type(c) == "table" and c[2]
                 if type(x) == "number" and type(y) == "number" and x >= 0 and y >= 0 then
                     n = n + 1
-                    if not first then
-                        local okE, fx, fy = pcall(qdb.L.EraToForever, area, x, y)
-                        if okE and type(fx) == "number" and type(fy) == "number" then first = { x = r4(fx / 100), y = r4(fy / 100) } end
-                    end
+                    if not first then first = { x = r4(x / 100), y = r4(y / 100) } end
                 end
             end
         end
@@ -1345,20 +1339,67 @@ local QDB_MAX_RARE_PTS = 12
 local QDB_MAX_KINDS = 30        -- bits per document (the encoder's %d trap starts at 2^31)
 local QDB_NODE_GROUPS = { "herb", "ore", "chest" }
 local QDB_NODES = {
-    herb = { "Peacebloom", "Silverleaf", "Earthroot", "Mageroyal", "Briarthorn", "Stranglekelp", "Bruiseweed", "Wild Steelbloom",
-        "Grave Moss", "Kingsblood", "Liferoot", "Fadeleaf", "Goldthorn", "Khadgar's Whisker", "Wintersbite", "Firebloom",
-        "Purple Lotus", "Arthas' Tears", "Sungrass", "Blindweed", "Ghost Mushroom", "Gromsblood", "Golden Sansam", "Dreamfoil",
-        "Mountain Silversage", "Plaguebloom", "Icecap", "Black Lotus" },
-    ore = { "Copper Vein", "Tin Vein", "Silver Vein", "Iron Deposit", "Gold Vein", "Mithril Deposit", "Truesilver Deposit",
-        "Dark Iron Deposit", "Small Thorium Vein", "Rich Thorium Vein", "Hakkari Thorium Vein", "Ooze Covered Silver Vein",
-        "Ooze Covered Gold Vein", "Ooze Covered Iron Deposit", "Ooze Covered Mithril Deposit", "Ooze Covered Truesilver Deposit",
-        "Ooze Covered Thorium Vein", "Ooze Covered Rich Thorium Vein", "Incendicite Mineral Vein", "Lesser Bloodstone Deposit",
-        "Indurium Mineral Vein", "Small Obsidian Chunk", "Large Obsidian Chunk" },
+    herb = {
+        { "Peacebloom", 1618, 3724, 657382, 657456 }, { "Silverleaf", 1617, 3725, 657380, 657457 },
+        { "Earthroot", 1619, 3726, 657383, 657458 }, { "Mageroyal", 1620, 3727, 657384, 657459 },
+        { "Briarthorn", 1621, 3729, 657385, 657460 }, { "Stranglekelp", 2045, 618987, 657394 },
+        { "Bruiseweed", 1622, 3730, 657386, 657461 }, { "Wild Steelbloom", 1623, 657387 }, { "Grave Moss", 1628, 657389 },
+        { "Kingsblood", 1624, 657388 }, { "Liferoot", 2041, 657390 }, { "Fadeleaf", 2042, 657391 }, { "Goldthorn", 2046, 657397 },
+        { "Khadgar's Whisker", 2043, 657392 }, { "Wintersbite", 2044, 657393 }, { "Firebloom", 2866, 657395 },
+        { "Purple Lotus", 142140, 180165, 657396 }, { "Arthas' Tears", 142141, 176642, 657398, 657468 },
+        { "Sungrass", 142142, 176636, 180164, 657399, 657462 }, { "Blindweed", 142143, 183046, 657400 },
+        { "Ghost Mushroom", 142144, 657401 }, { "Gromsblood", 142145, 176637, 657402, 657463 },
+        { "Golden Sansam", 176583, 176638, 180167, 657403, 657464 }, { "Dreamfoil", 176584, 176639, 180168, 657404, 657465 },
+        { "Mountain Silversage", 176586, 176640, 180166, 657405, 657466 }, { "Plaguebloom", 176587, 176641, 657408, 657467 },
+        { "Icecap", 176588, 657406 }, { "Black Lotus", 176589, 657409 },
+        -- Forever's own
+        { "Wilted Peacebloom", 656160, 657454 }, { "Stunted Silverleaf", 656161, 657455 }, { "Demonsage", 566786, 657410 },
+        { "Marefoil", 566788, 657411 },
+    },
+    ore = {
+        { "Copper Vein", 1731, 2055, 3763, 103713, 181248 }, { "Tin Vein", 1732, 2054, 3764, 103711, 181249 },
+        { "Silver Vein", 1733, 105569 }, { "Iron Deposit", 1735 }, { "Gold Vein", 1734, 150080, 181109 },
+        { "Mithril Deposit", 2040, 150079, 176645 }, { "Truesilver Deposit", 2047, 150081, 181108 },
+        { "Dark Iron Deposit", 165658 }, { "Small Thorium Vein", 324, 150082, 176643 }, { "Rich Thorium Vein", 175404 },
+        { "Hakkari Thorium Vein", 180215 }, { "Ooze Covered Silver Vein", 73940 }, { "Ooze Covered Gold Vein", 73941 },
+        { "Ooze Covered Iron Deposit", 73939 }, { "Ooze Covered Mithril Deposit", 123310 },
+        { "Ooze Covered Truesilver Deposit", 123309 }, { "Ooze Covered Thorium Vein", 123848 },
+        { "Ooze Covered Rich Thorium Vein", 177388 }, { "Incendicite Mineral Vein", 1610, 1667 },
+        { "Lesser Bloodstone Deposit", 2653 }, { "Indurium Mineral Vein", 19903 }, { "Small Obsidian Chunk", 181068 },
+        { "Large Obsidian Chunk", 181069 },
+        -- Forever's own
+        { "Poor Copper Vein", 562111 }, { "Chunk of Amber", 656332 }, { "Large Chunk of Amber", 656333 },
+        { "Heavy Thorium Vein", 566779 },
+    },
     chest = { "Battered Chest", "Tattered Chest", "Solid Chest", "Large Battered Chest", "Large Iron Bound Chest",
         "Large Solid Chest", "Large Mithril Bound Chest", "Mithril Bound Chest", "Battered Footlocker", "Waterlogged Footlocker",
         "Dented Footlocker", "Mossy Footlocker", "Scarlet Footlocker" },
 }
-local QDB_TOWN = { { "mail", "Mailbox" }, { "forge", "Forge" }, { "anvil", "Anvil" } }
+local QDB_TOWN = {
+    { "mail", { "Mailbox", 32349, 142075, 142089, 142093, 142094, 142095, 142102, 142103, 142109, 142110, 142111, 142117, 142119, 143981,
+        143982, 143983, 143984, 143985, 143986, 143987, 143988, 143989, 143990, 144011, 144112, 144125, 144126, 144127, 144128,
+        144129, 144131, 153578, 153716, 157637, 163313, 163645, 164618, 164840, 171556, 171699, 171752, 173047, 173221, 176319,
+        176324, 176404, 177044, 178864, 179895, 179896, 180451, 181236, 181639, 556646, 556693, 560880, 560881, 560883, 560884,
+        560885, 560886, 560887, 560888, 560901, 561073, 561074, 561075, 602722, 642744, 642745, 644436, 644437, 644438, 644439,
+        644440, 644441, 644488, 650428, 650577, 650593, 650666, 651604, 652323, 652324, 655669, 656700, 656748, 658827, 658919,
+        658920, 658921, 658922, 658923, 658924, 658925, 658926, 658927, 658970, 659159, 659816, 659829, 659837, 696264, 696265,
+        696266, 696267, 696268, 696269, 696270, 696271, 696272, 696273, 696274, 696275, 696276, 696277, 696278, 696279, 696280,
+        696281, 696374, 696434, 696607, 696751, 703257, 703896 } },
+    { "forge", { "Forge", 1685, 1743, 1745, 1749, 1797, 1896, 2015, 2573, 2575, 2727, 2728, 3223, 4090, 17190, 19902, 20738, 20986, 21679,
+        23304, 23305, 24745, 24746, 34571, 34572, 38491, 50831, 51949, 52175, 52176, 56897, 92490, 113754, 130668, 138317, 141838,
+        141841, 142078, 144133, 147285, 148960, 152034, 152042, 152045, 153459, 169969, 171716, 171717, 173063, 173064, 173095,
+        175144, 175851, 176509, 176895, 178684, 179844, 179863, 179886, 179924, 180913, 181130, 184617, 186630, 617854 } },
+    { "anvil", { "Anvil", 1744, 1748, 1796, 1897, 2010, 2014, 2572, 2574, 2726, 2729, 3187, 3222, 4087, 4088, 4089, 17191, 19874, 20689,
+        20739, 21678, 21701, 23302, 23303, 32570, 32571, 32572, 32573, 32574, 32578, 32580, 32581, 32582, 32583, 32584, 32585,
+        32590, 32591, 32592, 32593, 32594, 32595, 32596, 32847, 32848, 32849, 32850, 32851, 32852, 34025, 34026, 34027, 34028,
+        34029, 34030, 34031, 34032, 34033, 34034, 34035, 34036, 34037, 34038, 38492, 38493, 38494, 38495, 40303, 50468, 51702,
+        51703, 51704, 51705, 51706, 51707, 51948, 61035, 61036, 77813, 92419, 92489, 104555, 113753, 123244, 130666, 130667,
+        138316, 141839, 141840, 142077, 144132, 146441, 147036, 147037, 147038, 147039, 147040, 147041, 147042, 147043, 147044,
+        147045, 147046, 147047, 147048, 147049, 147279, 147282, 147283, 147284, 147786, 147787, 147792, 147793, 148956, 148957,
+        148958, 148959, 152032, 153460, 161489, 169966, 169968, 171713, 171714, 173065, 173066, 173094, 175078, 175145, 175383,
+        175743, 175744, 175852, 176508, 178685, 179391, 179392, 179393, 179394, 179395, 179396, 179397, 179862, 179864, 179887,
+        180914, 181131, 181596, 184616, 186631 } },
+}
 
 local pins = {}
 local function pinsReset()
@@ -1396,10 +1437,7 @@ local function spotsIn(sp, here, cap)
                 if #out >= cap then return out end
                 local x, y = type(c) == "table" and c[1], type(c) == "table" and c[2]
                 if type(x) == "number" and type(y) == "number" and x >= 0 and y >= 0 then
-                    local okE, fx, fy = pcall(qdb.L.EraToForever, area, x, y)
-                    if okE and type(fx) == "number" and type(fy) == "number" and fx >= 0 and fy >= 0 then
-                        out[#out + 1] = { r4(fx / 100), r4(fy / 100) }
-                    end
+                    out[#out + 1] = { r4(x / 100), r4(y / 100) }
                 end
             end
         end
@@ -1437,12 +1475,14 @@ local function pinsIndexBody(st)
     end
     st.phaseTo("nodes")
     if type(O.BuildNameIndexAsync) == "function" then O.BuildNameIndexAsync(500) end
-    local function addKind(g, name)
-        local oids = qdbCall(O, "IdsByName", name)
-        if type(oids) ~= "table" or #oids == 0 then return end
-        kinds[#kinds + 1] = { g = g, name = name }
-        local k = #kinds
-        for _, oid in ipairs(oids) do
+    -- q86: a kind is its English name alone, or { name, id, id, ... }: the ids first, then whatever else the name finds, each id once
+    local function addKind(g, kind)
+        if type(kind) ~= "table" then kind = { kind } end
+        kinds[#kinds + 1] = { g = g, name = kind[1] }
+        local k, seen = #kinds, {}
+        local function add(oid)
+            if seen[oid] then return end
+            seen[oid] = true
             for _, m in ipairs(mapsOf(O, oid)) do
                 local t = nodeBy[m]
                 if not t then t = {}; nodeBy[m] = t end
@@ -1450,8 +1490,11 @@ local function pinsIndexBody(st)
             end
             pause()
         end
+        for i = 2, #kind do add(kind[i]) end
+        local named = qdbCall(O, "IdsByName", kind[1])
+        for _, oid in ipairs(type(named) == "table" and named or {}) do add(oid) end
     end
-    for _, g in ipairs(QDB_NODE_GROUPS) do for _, name in ipairs(QDB_NODES[g]) do addKind(g, name) end end
+    for _, g in ipairs(QDB_NODE_GROUPS) do for _, kind in ipairs(QDB_NODES[g]) do addKind(g, kind) end end
     for _, t in ipairs(QDB_TOWN) do addKind(t[1], t[2]) end
     -- q31: {uiMap -> {quest, giver, is object}} for every quest whose starter (an NPC or an object; an item has no place) stands there
     st.phaseTo("quests")

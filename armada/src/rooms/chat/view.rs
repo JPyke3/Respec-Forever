@@ -34,6 +34,9 @@ pub(super) fn shorten(label: &str, limit: usize) -> String {
 fn face(tab: &Tab) -> (String, Color) {
     match tab {
         None => (tr("All").into(), skin::GOLD),
+        Some(Channel::Whisper(name)) if name.starts_with("bn:") => {
+            ("Battle.net".into(), color(chat_color("whisper")))
+        }
         Some(Channel::Whisper(name)) => (name.clone(), color(chat_color("whisper"))),
         Some(target) => (target.caption(), target.tint()),
     }

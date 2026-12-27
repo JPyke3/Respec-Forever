@@ -6,7 +6,7 @@ Respec starts the client and runs the companion on Armada Linux. Do not mark a r
 | --- | --- | --- |
 | First launch | Offer a new download or existing installation. Show progress, failures, and retry. Check and update the game independently of the app. | `WoWForeverScreen.kt`, `SetupFlow.kt`, `WowClientDownloader.kt` |
 | Local play | Put the game on the main display and the companion on the other display. Preserve gamepad inputs, screen switching, and the keyboard flow. Support the single-display layout. | `CompanionHost.kt`, `SinglePlayLayout.kt` |
-| Game dashboard | Match the home and in-game layouts. Show live party, character, spells, bags, and quests. Show maps and cast state using art generated from the player’s own client. | `CompanionHost.kt`, `PartyModel.kt`, `ArtHarvest.kt`, `MapHarvestSteps.kt` |
+| Game dashboard | Match the home and in-game layouts. Show live party, character, spells, bags, and quests. Show maps and cast state using art generated from the player’s own client. An open whisper tab stays after newer people write, and a Battle.net whisper stays a Battle.net whisper. | `CompanionHost.kt`, `PartyModel.kt`, `ArtHarvest.kt`, `MapHarvestSteps.kt` |
 | Touch actions | Route companion taps to the correct in-game actions. Test tap targeting, controller focus, and input release when switching screens. | `TapShape.kt`, `TapPad.lua`, `PadMap.lua` |
 | Settings | Expose region, graphics, controller, and add-on choices. Keep the player’s settings on relaunch. Test login recovery and authenticator prompts without collecting credentials in diagnostics. | `GameConfigWtf.kt`, `GameRegion.kt`, `HomeLoginStore.kt`, `ThirdPartyAddons.kt` |
 

@@ -116,6 +116,7 @@ local MAX_NOTE = 60         -- characters of a friend's or guildmate's note
 local MAX_MOTD = 255
 local MAX_REQ = 40          -- friend requests read
 local MAX_ALLIES = 100      -- recent allies sent
+local MAX_MET = 40          -- so19: people of this session's groups kept
 local SLOTS = 40            -- pad columns: 40 rows of the shown list can be acted on, from slotBase on (so17)
 local SLOT_STEP = 20        -- so17: swdn / swup move the window by this many actable rows
 local GUILD_MIN_GAP = 5     -- seconds between two guild documents (GUILD_ROSTER_UPDATE is chatty)
@@ -360,7 +361,57 @@ local function extras(m, unit, petUnit)
     return 0
 end
 
-local function collectGroup()
+-- so19: the people of this session's groups, for Recent Allies
+local met = {}
+local metSeq, metScan, metChanged = 0, 0, false
+local function noteMet(unit, m)
+    if m.me then return end
+    local e = met[m.n]
+    if not e then
+        if m.n == _G.UNKNOWNOBJECT or TB(function() return UnitIsPlayer(unit) end) == false then return end
+        local guid = TS(function() return UnitGUID(unit) end)
+        if guid then for k, x in pairs(met) do if x.guid == guid then e = x; met[k] = nil break end end end
+        if not e then metSeq = metSeq + 1; e = { seq = metSeq, guid = guid } end
+        e.n = m.n
+        met[m.n] = e
+        metChanged = true
+    end
+    e.guid = e.guid or TS(function() return UnitGUID(unit) end)
+    if not e.grp or e.on ~= m.on then metChanged = true end
+    e.grp, e.on, e.scan = true, m.on, metScan
+    e.cls, e.zone = m.cls or e.cls, m.zone
+    if m.lvl and m.lvl > 0 then e.lvl = m.lvl end
+    e.at = TN(function() return GetServerTime() end) or e.at or 0
+end
+local function metNewer(a, b)
+    if a.at ~= b.at then return a.at > b.at end
+    return a.seq > b.seq
+end
+local function metList()
+    local l = {}
+    for _, e in pairs(met) do l[#l + 1] = e end
+    table.sort(l, metNewer)
+    return l
+end
+local function sawEveryone(out)
+    if out.kind == "none" then return true end
+    if out.n < 1 or #out.list < out.n then return false end
+    for _, m in ipairs(out.list) do if m.n == _G.UNKNOWNOBJECT then return false end end
+    return true
+end
+local function closeMet(all)
+    local n = 0
+    for _, e in pairs(met) do
+        n = n + 1
+        if all and e.grp and e.scan ~= metScan then e.grp = nil; metChanged = true end
+    end
+    if n > MAX_MET then
+        local l = metList()
+        for i = MAX_MET + 1, #l do met[l[i].n] = nil end
+    end
+end
+
+local function readGroup()
     local inRaid = TB(function() return IsInRaid() end)
     local inGroup = TB(function() return IsInGroup() end)
     if not inGroup then return { kind = "none" } end
@@ -388,6 +439,7 @@ local function collectGroup()
                 m.ma = (rr == "MAINASSIST") or nil
                 pets = pets + extras(m, unit, "raidpet" .. i)
                 m._c = { n = name, ri = i, me = m.me }
+                noteMet(unit, m)
                 if m.rank == 2 then out.lead = name end
                 out.list[#out.list + 1] = m
             end
@@ -420,12 +472,19 @@ local function collectGroup()
                 end
                 pets = pets + extras(m, unit, petUnits[i])
                 m._c = { n = name, me = m.me }
+                noteMet(unit, m)
                 if lead then out.lead = name end
                 out.list[#out.list + 1] = m
             end
         end
     end
     if pets > 0 then out.pets = pets end
+    return out
+end
+local function collectGroup()
+    metScan = metScan + 1
+    local out = readGroup()
+    closeMet(sawEveryone(out))
     return out
 end
 
@@ -480,6 +539,8 @@ local function bnRow(a)
         local who = r.char and ((r.realm and (r.char .. "-" .. r.realm)) or r.char) or nil
         r._c = { n = who, tag = r.tag, bn = true, gid = r.gid }
         r.gid = nil                                            -- the action's own, never sent
+        -- issue 754: Whisper goes to the friend on Battle.net, not to the character: Chat.lua's key (never the account id)
+        if r.on and r.char and WC.bnTell and WC.bnTell.key then r.bk = TS(function() return WC.bnTell.key(a) end) end
     end
     return r
 end
@@ -655,25 +716,74 @@ local function allyRow(a, now)
     r._c = { n = name }
     return r
 end
+local function nameKey(n)
+    local base, realm = n:match("^([^%-]+)%-(.+)$")
+    realm = realm or TS(function() return GetRealmName() end) or ""
+    return (base or n) .. "-" .. (realm:gsub("[%s%-']", ""))
+end
+local function agoOf(now, at)
+    if now and at and at > 0 and at <= now + 86400 then return math.max(0, math.floor((now - at) / 3600)) end
+end
 local function collectAllies()
     local out = { on = TB(function() return C_RecentAllies.IsSystemEnabled() end) or false, api = alliesApi() }
     if not out.on then return out end
     out.ready = TB(function() return C_RecentAllies.IsRecentAllyDataReady() end) or false
-    if not out.ready then return out end
-    local all = T(function() return C_RecentAllies.GetRecentAllies() end)
-    out.list = {}
-    if type(all) ~= "table" then return out end
+    local mine = metList()
+    if not out.ready and #mine == 0 then return out end
+    local byGuid, byName = {}, {}
+    for _, e in ipairs(mine) do
+        if e.guid then byGuid[e.guid] = e end
+        byName[nameKey(e.n)] = e
+    end
+    local all = out.ready and T(function() return C_RecentAllies.GetRecentAllies() end) or nil
+    if type(all) ~= "table" then all = {} end
     local now = TN(function() return GetServerTime() end)
     local n = 0
+    local pins, rest, rowOf = {}, {}, {}
     for i = 1, 1000 do
         local a = T(function() return all[i] end)
         if type(a) ~= "table" then break end
         n = n + 1
-        if #out.list < MAX_ALLIES then
+        local e
+        if #mine > 0 then
+            local guid = TS(function() return a.characterData.guid end)
+            e = guid and byGuid[guid]
+            if not e then
+                local name = TS(function() return a.characterData.fullName end) or TS(function() return a.characterData.name end)
+                e = name and byName[nameKey(name)]
+                if e and guid and e.guid then e = nil end
+            end
+        end
+        if e or #pins + #rest < MAX_ALLIES then
             local r = allyRow(a, now)
-            if r then out.list[#out.list + 1] = r end
+            if r then
+                if e and not rowOf[e] then
+                    rowOf[e] = r
+                    local ago = agoOf(now, e.at)
+                    if ago and (not r.ago or ago < r.ago) then r.ago = ago end
+                    if e.grp then
+                        r.on, r.lvl = e.on, e.lvl or r.lvl
+                        if e.on then r.zone = e.zone or r.zone end
+                    end
+                end
+                if r.pin then pins[#pins + 1] = r elseif not e then rest[#rest + 1] = r end
+            end
         end
     end
+    out.list = pins
+    for _, e in ipairs(mine) do
+        local r = rowOf[e]
+        if not r then
+            n = n + 1
+            r = { n = e.n, lvl = e.lvl, cls = e.cls, on = e.on or false, zone = e.grp and e.on and e.zone or nil,
+                  ago = agoOf(now, e.at), met = true, unk = (not e.grp) or nil, _c = { n = e.n } }
+        end
+        e.key = e.key or r.n
+        if e.key ~= r.n then r.was = e.key end
+        if e.n ~= r.n then r.gn = e.n end
+        if not r.pin and #out.list < MAX_ALLIES then out.list[#out.list + 1] = r end
+    end
+    for _, r in ipairs(rest) do if #out.list < MAX_ALLIES then out.list[#out.list + 1] = r end end
     out.n = n
     if n > #out.list then out.cut = n - #out.list end
     return out

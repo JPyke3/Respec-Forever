@@ -526,7 +526,8 @@ WC.talents = {
     -- read-only views for the room's controller half (TalentsCtl.lua)
     nodes = function() if not last then WC.collectTalents() end return last and last.list or {} end,
     school = function() return school end,
-    schools = function() return last and #last.groups or 0 end,
+    -- upstream 3fe0796f3 (issue 743): a spec with no tree yet has no schools; #nil threw and froze the D-pad
+    schools = function() return last and #(last.groups or {}) or 0 end,
     staged = function() return last and last.staged == true or false end,
     spent = function() return last and last.spent or 0 end,
     busy = function() return WC.talents.pending ~= nil end,
@@ -697,6 +698,10 @@ if type(WC.pad) == "table" and type(WC.pad.op) == "function" then
         if type(col) == "number" and col >= 2 and col <= 13 and legacyPage() then WC.legacy.op(col) return end
         local fn = type(col) == "number" and OPS[col]
         if fn then fn() return end
+        -- t10 (upstream 291c50402 / 3fe0796f3, issue 743): on the Talents page columns 11 / 12 are Primary / Secondary,
+        -- the same call A on them makes. Anywhere else they stay the Controller tab's first two codes.
+        local spec = (col == 11 or col == 12) and col - 10 or nil
+        if spec and type(WC.spellsRoom) == "table" and WC.spellsRoom.page() == "talents" then WC.talents.spec(spec) return end
         -- columns 11-39: the Spellbook's Controller tab (the pad owner's YES 2026-09-30: one owner sharing its own row)
         if type(col) == "number" and col >= 11 and col <= 39 and type(WC.padTabTouch) == "function" then
             local ok, done = pcall(WC.padTabTouch, col - 11)
@@ -1273,7 +1278,8 @@ local function legacyMain()
         if et then for k, v in pairs(et) do if type(k) == "string" and type(v) == "number" then types[#types + 1] = k .. "=" .. v end end end
         table.sort(types)
         say("configtypes " .. table.concat(types, " "))
-        say("cap " .. tostring(TN(function() return C_Traits.GetMaxAvailableTraitCurrency(CURRENCY, false) end)))
+        -- upstream d1713c3cc: TN may give no value, and tostring() throws on that
+        say("cap " .. tostring(TN(function() return C_Traits.GetMaxAvailableTraitCurrency(CURRENCY, false) end) or nil))
     end
 
     -- ------------------------------------------------------------ the API (the controller half, the pad rows, Book.lua's page)

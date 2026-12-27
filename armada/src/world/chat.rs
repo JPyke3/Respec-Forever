@@ -26,6 +26,13 @@ pub(crate) fn partner(name: &str) -> Option<String> {
     if name.is_empty() || name.len() > 48 {
         return None;
     }
+    if let Some(key) = name.strip_prefix("bn:") {
+        let valid = !key.is_empty()
+            && key.len() <= 32
+            && key.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+            && key.bytes().any(|b| b.is_ascii_digit());
+        return valid.then(|| name.to_owned());
+    }
     let letters = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphabetic());
     let valid = if let Some((first, realm)) = name.split_once('-') {
         letters(first) && !realm.is_empty() && realm.bytes().all(|b| b.is_ascii_alphanumeric())

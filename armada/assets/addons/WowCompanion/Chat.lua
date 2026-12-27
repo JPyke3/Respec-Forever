@@ -198,7 +198,7 @@ local function linksOf(raw)
             end
             local kind = payload:match("^(%a+):")
             hex = hex and hex:lower() or (kind and KIND_HEX[kind]) or nil
-            local name = shown:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|cn[%w_]+:", ""):gsub("|r", "")
+            local name = clean(shown)                               -- as the line's text has it: a quality icon left in was never found there
             name = name:match("^%[(.*)%]$") or name
             if hex and name ~= "" then colours[#colours + 1] = { n = name, c = hex } end
             if kind and LINK_KINDS[kind] and #payload <= LINK_LEN and #list < LINK_MAX then
@@ -407,7 +407,7 @@ do
         WC.notFound.pat = "^" .. g:gsub("([%(%)%.%%%+%-%*%?%[%]%^%$])", "%%%1"):gsub("%%%%s", "(.+)") .. "$"
     end
 end
-function WC.notFound.key(name) return type(name) == "string" and (name:match("^[^-]+") or name):lower() or nil end
+function WC.notFound.key(name) name = str(name); return name and (name:match("^[^-]+") or name):lower() or nil end
 -- issue 716 (upstream 11e90035): the last whisper THIS add-on sent, so the game's "No player named ..." answer
 -- is told to the app (op "bounce") and its row shows whatever the checklist says. Runtime only.
 local BOUNCE_S = 5
@@ -419,7 +419,7 @@ end
 function WC.notFound.bounce(text)
     local nf = WC.notFound
     local l = nf.last
-    if type(text) ~= "string" then text = nil end
+    text = str(text)
     if not l or not nf.pat or not text then return false end
     local ok, who = pcall(string.match, text, nf.pat)
     if not ok or not who or nf.key(who) ~= l.k then return false end
@@ -434,28 +434,119 @@ function WC.notFound.qt()
     local ok, r = pcall(f, "QuestTrail")
     return ok and r and true or false
 end
+-- chat47 (issues 739 / 734, battlegrounds): the game hands secret system lines there. type() says "string" for a secret and indexing one
+-- throws, so the text goes through str() (type, then isPlain) before anything touches it, as bounce() does; QuestTrail is asked first
+-- (without it this never hides anything, so no string work at all), and the match itself runs in a pcall.
 function WC.notFound.hide(text)
     local nf = WC.notFound
-    if not nf.pat or type(text) ~= "string" then return false end
-    local who = text:match(nf.pat)
-    if not who or not nf.qt() then return false end
+    text = str(text)
+    if not nf.pat or not text or not nf.qt() then return false end
+    local ok, who = pcall(string.match, text, nf.pat)
+    if not ok or not who then return false end
     local at = nf.own[nf.key(who)]
     if at and type(GetTime) == "function" and GetTime() - at < 120 then return false end   -- the player's own whisper: its answer kept
     return true
 end
+-- chat47 (issues 739 / 734): the filter goes into the game's chat frame only while QuestTrail is loaded. Without QuestTrail hide() never
+-- hides a line, yet the filter ran inside the game's own chat code for every system line, for every player - and in a battleground that
+-- (insecure) call into a secret line is what threw and left the game's chat execution tainted. QuestTrail cannot unload without a
+-- /reload, so once in is in for the session; it is tried at our load, at every ADDON_LOADED (QuestTrail may load after us) and at the
+-- login. Our own chat document (onChatEvent) still asks hide() itself, which is safe on any line.
+function WC.notFound.join()
+    local nf = WC.notFound
+    if nf.joined or not nf.qt() then return end
+    local add = rawget(_G, "ChatFrame_AddMessageEventFilter")
+    if type(add) ~= "function" then return end
+    if pcall(add, "CHAT_MSG_SYSTEM", function(_, _, text)
+        local ok, r = pcall(nf.hide, text)
+        return ok and r == true
+    end) then nf.joined = true end
+end
 do
     local function own(_, chatType, _, target)
-        if chatType == "WHISPER" and type(target) == "string" and type(GetTime) == "function" then WC.notFound.own[WC.notFound.key(target)] = GetTime() end
+        local k = chatType == "WHISPER" and WC.notFound.key(target) or nil
+        if k and type(GetTime) == "function" then WC.notFound.own[k] = GetTime() end
     end
     if type(hooksecurefunc) == "function" then
         if type(rawget(_G, "SendChatMessage")) == "function" then pcall(hooksecurefunc, "SendChatMessage", own) end
         if type(C_ChatInfo) == "table" and type(C_ChatInfo.SendChatMessage) == "function" then pcall(hooksecurefunc, C_ChatInfo, "SendChatMessage", own) end
     end
-    local add = rawget(_G, "ChatFrame_AddMessageEventFilter")
-    if type(add) == "function" then pcall(add, "CHAT_MSG_SYSTEM", function(_, _, text) return WC.notFound.hide(text) end) end
+    pcall(WC.notFound.join)
+end
+
+-- chat49 (issue 754): A REPLY TO A BATTLE.NET WHISPER STAYS ONE. Each friend who whispers (or is whispered) that way gets a KEY for the
+-- app's rows (`bk`) and for the whisper target ("bn:<key>", spelt as any name is): the hash of their BattleTag, never the tag itself, so
+-- it outlives a /reload and a client restart, which the game's own account id does not. No tag readable = this load's number for the id.
+-- The send is C_BattleNet.SendWhisper(account id, text), the call the game's own chat box makes, inside the same press as
+-- SendChatMessage. The names in the rows are for reading only. Session memory: nothing saved, nothing written.
+WC.bnTell = { ids = {}, last = nil, sent = nil }
+function WC.bnTell.tagKey(info)
+    local tag = type(info) == "table" and str(info.battleTag) or nil
+    return tag and tag ~= "" and not tag:find("|K", 1, true) and tostring(WC.chatHash(tag)) or nil
+end
+function WC.bnTell.info(id)
+    local ok, info = pcall(function() return C_BattleNet.GetAccountInfoByID(id) end)
+    return ok and type(info) == "table" and info or nil
+end
+function WC.bnTell.keep(id, info)
+    id = num(id)
+    if not id then return nil end
+    local key = WC.bnTell.tagKey(info) or (tostring(session % 1000000) .. "." .. id)
+    WC.bnTell.ids[key] = id
+    return key
+end
+function WC.bnTell.key(info)
+    return WC.bnTell.tagKey(info) or (type(info) == "table" and WC.bnTell.keep(info.bnetAccountID, info)) or nil
+end
+function WC.bnTell.find(key)
+    local bt = WC.bnTell
+    local id = bt.ids[key]
+    if id then
+        local k = bt.tagKey(bt.info(id))
+        if k == nil or k == key or key:find(".", 1, true) then return id end
+    end
+    local ok, n = pcall(function() return (BNGetNumFriends()) end)
+    local hit = nil
+    for i = 1, ok and num(n) or 0 do
+        local okA, a = pcall(function() return C_BattleNet.GetFriendAccountInfo(i) end)
+        if okA and bt.tagKey(a) == key then
+            if hit then return nil end
+            hit = num(a.bnetAccountID)
+        end
+    end
+    if hit then bt.ids[key] = hit end
+    return hit
+end
+function WC.bnTell.send(key, text)
+    local bt = WC.bnTell
+    local fn = type(C_BattleNet) == "table" and C_BattleNet.SendWhisper or nil
+    if type(fn) ~= "function" then return false, "this build cannot send" end
+    local id = bt.find(key)
+    if not id then return false, "that friend was not found" end
+    bt.sent = { id = id, at = GetTime() }
+    local ok, went = pcall(fn, id, text)
+    if ok and not (isPlain(went) and went == false) then return true end
+    bt.sent = nil
+    local info = bt.info(id)
+    local okO, off = pcall(function() local v = info.gameAccountInfo.isOnline; return isPlain(v) and v == false end)
+    if ok and okO and off then return false, "that friend isn't online" end
+    return false, "the game refused it"
+end
+function WC.bnTell.offline(id)
+    local s = WC.bnTell.sent
+    id = num(id)
+    if not s or (id and id ~= 0 and id ~= s.id) then return false end
+    WC.bnTell.sent = nil
+    return GetTime() - s.at <= BOUNCE_S
 end
 
 local function onChatEvent(event, ...)
+    if event == "CHAT_MSG_BN_WHISPER_PLAYER_OFFLINE" then
+        if WC.bnTell.offline((select(13, ...))) then
+            WC.send(WC.encode({ type = "chatt", v = CHATV, op = "bounce", ok = false, why = "offline" })); WC.push()
+        end
+        return
+    end
     local bounced = event == "CHAT_MSG_SYSTEM" and WC.notFound.bounce((...)) or false
     if event == "CHAT_MSG_SYSTEM" and not bounced and WC.notFound.hide((...)) then return end
     if STATE_EVENTS[event] then
@@ -487,12 +578,13 @@ local function onChatEvent(event, ...)
     if who == "" then who = nil end
     -- chat28: a BN whisper's sender is the account's protected name (a |K escape the bottom screen cannot show): the character they
     -- play, else their BattleTag's name, from the sender's id (arg 13)
-    local bnChar = nil
+    local bnKey = nil
     if event == "CHAT_MSG_BN_WHISPER" or event == "CHAT_MSG_BN_WHISPER_INFORM" then
         local id = SN(function() return a[13] end)
-        local ok, info = pcall(function() return id and C_BattleNet.GetAccountInfoByID(id) end)
-        if ok and type(info) == "table" then
-            bnChar = str(type(info.gameAccountInfo) == "table" and info.gameAccountInfo.characterName or nil)
+        local info = id and WC.bnTell.info(id)
+        bnKey = WC.bnTell.keep(id, info)
+        if info then
+            local bnChar = str(type(info.gameAccountInfo) == "table" and info.gameAccountInfo.characterName or nil)
             if bnChar == "" then bnChar = nil end
             local tag = str(info.battleTag)
             if tag then tag = tag:match("^[^#]+") end
@@ -522,9 +614,11 @@ local function onChatEvent(event, ...)
         lc = lc,
     }
     if event == "CHAT_MSG_BN_WHISPER" or event == "CHAT_MSG_BN_WHISPER_INFORM" then row.bn = true end
+    if bnKey then row.bk = bnKey end                                          -- chat49: the friend's key, never the account id
     if event == "CHAT_MSG_WHISPER_INFORM" or event == "CHAT_MSG_BN_WHISPER_INFORM" then row.dir = "out" end      -- "who" is the recipient
     if event == "CHAT_MSG_WHISPER" and who then WC.chatLastTell = who end   -- quick chat's Reply goes here
-    if event == "CHAT_MSG_BN_WHISPER" and bnChar then WC.chatLastTell = bnChar end   -- chat28: Reply goes to the character they play
+    -- chat49: Reply goes to the friend's account; a name set after it (a whisper, Quests' Whisper) wins again
+    if event == "CHAT_MSG_BN_WHISPER" and bnKey then WC.chatLastTell, WC.bnTell.last = nil, bnKey end
     if guid then
         row.cls = classFor(guid)
         if row.dir ~= "out" and isMe(guid) then row.me = true end
@@ -884,7 +978,7 @@ for e in pairs(CHANNELS) do
     local ok, registered = pcall(function() return f:RegisterEvent(e) end)
     if not ok or registered == false then missing[#missing + 1] = e end
 end
-for _, set in ipairs({ STATE_EVENTS, BLOCKED_EVENTS }) do
+for _, set in ipairs({ STATE_EVENTS, BLOCKED_EVENTS, { CHAT_MSG_BN_WHISPER_PLAYER_OFFLINE = true } }) do
     for e in pairs(set) do
         local ok, registered = pcall(function() return f:RegisterEvent(e) end)
         if not ok or registered == false then missing[#missing + 1] = e end
@@ -1319,29 +1413,77 @@ end
 -- app; the chat document itself carries only the link. The game's own tooltip lines through Interact's reader (WC.tipOf "link
 -- <payload>", i100; read-only, nothing happens in the game). At most TIP_PER_TICK a second, and not in a fight (Interact asked:
 -- one call per new link, out of combat when it can be); what a fight holds back goes after it. WC.send only: it rides a flush.
-local TIP_PER_TICK, TIP_KEEP = 2, 400
-local tipWant, tipSeen, tipSeenN = {}, {}, 0
+-- chat48 (issue 747): an item the game has no data for yet is asked for and read again. chcmd 4 stays this
+-- fork's send check, so the app does not ask for the tips again that way.
+local TIP = { PER_TICK = 2, KEEP = 400, QUEUE = 80, WAIT = { 1, 1, 1, 2, 3, 5, 10 }, want = {}, seen = {}, n = 0 }
 
 wantTips = function(links)
     if type(links) ~= "table" then return end
     for _, l in ipairs(links) do
-        if l.p and l.k ~= "player" and not tipSeen[l.p] then
-            if tipSeenN >= TIP_KEEP then tipSeen, tipSeenN = {}, 0 end      -- a long session: start the cache again
-            tipSeen[l.p] = true
-            tipSeenN = tipSeenN + 1
-            tipWant[#tipWant + 1] = l
+        if l.p and l.k ~= "player" and not TIP.seen[l.p] then
+            if TIP.n >= TIP.KEEP then TIP.seen, TIP.n = {}, 0 end
+            TIP.seen[l.p] = true
+            TIP.n = TIP.n + 1
+            TIP.want[#TIP.want + 1] = { l = l, tries = 0, at = 0 }
+            if #TIP.want > TIP.QUEUE then TIP.seen[table.remove(TIP.want, 1).l.p] = nil end
         end
     end
 end
 
+function TIP.load(l, ask)
+    local has
+    if l.k == "item" then
+        if type(C_Item) ~= "table" then return nil end
+        has = S(function() return C_Item.IsItemDataCachedByID(l.id) end)
+        if ask and has ~= true then pcall(function() C_Item.RequestLoadItemDataByID(l.id) end) end
+    elseif l.k == "spell" then
+        if type(C_Spell) ~= "table" then return nil end
+        has = S(function() return C_Spell.IsSpellDataCached(l.id) end)
+        if ask and has ~= true then pcall(function() C_Spell.RequestLoadSpellData(l.id) end) end
+    elseif ask and l.k == "quest" and type(C_QuestLog) == "table" then
+        pcall(function() C_QuestLog.RequestLoadQuestByID(l.id) end)
+    end
+    if type(has) ~= "boolean" then return nil end
+    return has
+end
+
+function TIP.read(l)
+    local kind, rest = l.p:match("^(%a+):(.*)$")
+    if not kind then return nil, false end
+    local ok, tip = pcall(WC.tipOf, "link " .. kind .. ":" .. rest:gsub("[^:]*[^%d:%-][^:]*", ""), { nw = true })
+    local lines = ok and type(tip) == "table" and type(tip.lines) == "table" and tip.lines or nil
+    if not lines or not lines[1] then return nil, false end
+    local wait = str(_G.RETRIEVING_ITEM_INFO)
+    for _, ln in ipairs(lines) do if wait and ln.t == wait then return nil, false end end
+    return lines, l.k ~= "item" or #lines > 1
+end
+
 linkTips = function()
-    if #tipWant == 0 or type(WC.tipOf) ~= "function" or yes(InCombatLockdown) then return end
-    for _ = 1, TIP_PER_TICK do
-        local l = table.remove(tipWant, 1)
-        if not l then break end
-        local ok, tip = pcall(WC.tipOf, "link " .. l.p)
-        if ok and type(tip) == "table" then
-            WC.send(WC.encode({ type = "chatlink", v = CHATV, key = l.p, k = l.k, id = l.id, tip = tip }))
+    if #TIP.want == 0 or type(WC.tipOf) ~= "function" then return end
+    local fight, now, left, k = yes(InCombatLockdown), GetTime(), TIP.PER_TICK, 1
+    if fight then left = 1 end
+    while left > 0 and TIP.want[k] do
+        local w = TIP.want[k]
+        if w.at > now then
+            k = k + 1
+        else
+            left = left - 1
+            local l, has, lines, whole = w.l, TIP.load(w.l, w.tries % 4 == 0), nil, false
+            if w.tries >= 3 then has = nil end
+            if has ~= false then lines, whole = TIP.read(l) end
+            w.tries = w.tries + 1
+            if lines and has and w.tries > 1 then whole = true end
+            local wait = TIP.WAIT[w.tries]
+            if (whole and has ~= false) or not wait then
+                table.remove(TIP.want, k)
+                if not lines then lines = TIP.read(l) end
+                if not lines then TIP.seen[l.p] = nil end
+                WC.send(WC.encode({ type = "chatlink", v = CHATV, key = l.p, k = l.k, id = l.id,
+                                    tip = { key = "link " .. l.p, lines = lines, none = (not lines) or nil } }))
+            else
+                w.at = now + wait
+                k = k + 1
+            end
         end
     end
 end
@@ -1757,14 +1899,16 @@ WC.chatField = {
 
 -- returns ok, why
 local function sendLine(text, kind)
-    local target = nil
+    local target, bnKey = nil, nil
     if kind == "REPLY" then
         target = str(WC.chatLastTell)
-        if not target then return false, "nobody to reply to" end
+        bnKey = not target and WC.bnTell.last or nil                    -- chat49
+        if not target and not bnKey then return false, "nobody to reply to" end
         kind = "WHISPER"
     elseif kind == "WHISPER" then
         if typed.tgt == "" then return false, "nobody to whisper" end
         target = typed.tgt
+        bnKey = target:match("^bn:([%d%.]+)$")                          -- chat49: a friend's key, not a name
     elseif kind == "CHANNEL" then
         local n = tonumber(typed.tgt)
         if not n then return false, "no channel" end
@@ -1778,6 +1922,7 @@ local function sendLine(text, kind)
     -- a lone | starts an escape code in chat; || is the character itself (UNMEASURED on this build: the harness only)
     local out = text:gsub("|", "||")
     if #out > TYPED_MAX then return false, "too long" end
+    if bnKey then return WC.bnTell.send(bnKey, out) end
     local fn = (type(C_ChatInfo) == "table" and C_ChatInfo.SendChatMessage) or SendChatMessage
     if type(fn) ~= "function" then return false, "this build cannot send" end
     local ok = pcall(fn, out, kind, nil, target)
@@ -1954,7 +2099,7 @@ local function armadaRecipient(channel, group)
     end
     if channel == "WHISPER" then
         local name = typed.tgt
-        if name:match("^[A-Za-z]+$") or name:match("^[A-Za-z]+%-[A-Za-z0-9]+$") then return name end
+        if name:match("^[A-Za-z]+$") or name:match("^[A-Za-z]+%-[A-Za-z0-9]+$") or name:match("^bn:[%d%.]+$") then return name end
     elseif channel == "CHANNEL" then
         local target = typed.tgt
         local number = tonumber(target)
@@ -2083,7 +2228,7 @@ end
 -- ---------------------------------------------------------------- start
 
 f:SetScript("OnEvent", function(_, event, ...)
-    if event == "ADDON_LOADED" then pcall(hookErrors); pcall(joinHub); pcall(veilJoin) return end   -- chat36: the error frame's add-on may load after ours
+    if event == "ADDON_LOADED" then pcall(hookErrors); pcall(joinHub); pcall(veilJoin); pcall(WC.notFound.join) return end   -- chat36: the error frame's add-on may load after ours; chat47: QuestTrail's too
     if BN_EVENTS[event] then pcall(onBnFriend, event, ...) return end
     if event == "PLAYER_LOGOUT" then pcall(topSave) return end
     if event == "PLAYER_LOGIN" then
