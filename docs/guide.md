@@ -148,7 +148,7 @@ The prompts between the spell wings follow the same physical button layout as th
 
 Home shows player health and power above the map. A selected target appears on the right. A tilde (`~`) marks a player estimate. A striped bar with `?` means WoW has withheld the current value.
 
-Open **Chat** or **Bags** from the Start ring. Home also offers a Chat shortcut when the target panel is empty. Drafts stay with their destinations. On **All**, use **Send to** to choose a destination. Check the recipient before pressing **Send**. Standalone mode offers **Copy draft**. Whispers opened from a player menu stay copy-only until you explicitly choose a destination.
+Open **Chat** or **Bags** from the Start ring. Home also offers a Chat shortcut when the target panel is empty. Drafts stay with their destinations. On **All**, use **Send to** to choose a destination. Check the recipient before pressing **Send**. An open whisper tab stays even after newer people write, so a private draft does not move to Say. A Battle.net whisper stays a Battle.net whisper. Standalone mode offers **Copy draft**. Whispers opened from a player menu stay copy-only until you explicitly choose a destination.
 
 When you press **Send**, the add-on writes the message text and destination to the local game log (`Logs/General.log`) so Respec can check them before delivery. The record can remain even if sending fails. Review the log before sharing it.
 

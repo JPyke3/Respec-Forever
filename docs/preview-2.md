@@ -4,6 +4,7 @@ This checkpoint preserves the Linux port of DS Forever 1.0.46 for the next devel
 
 ## What changed
 
+- Ported Linux-applicable DS Forever v1.0.62–v1.0.67 bugfixes: whisper tabs stay on the open person, Battle.net replies stay Battle.net whispers, QuestieDB map spots, reagent-bag mail and sell, Recent Allies for this session's group, Collections pets with none summoned, and talent spec tabs.
 - Added managed client update checks, recoverable updates, and dependency add-on setup. The launcher stores a Battle.net login in the system wallet and reuses it for the same client.
 - Added source-derived companion rooms, terrain and action art from the player's install, and the original waiting-row proportions.
 - Ported the DS Forever sign-in keyboard layout. The input helper uses a private FIFO to post key messages to the selected WoW window. It does not save typed text.

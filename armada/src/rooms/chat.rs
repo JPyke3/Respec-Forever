@@ -979,6 +979,60 @@ mod tests {
     }
 
     #[test]
+    fn open_whisper_tab_stays_when_three_other_people_write() {
+        let mut chat = State::default();
+        let report = |i, who| serde_json::json!({"s":1,"lines":[{"i":i,"ch":"whisper","who":who}]});
+        chat.observe(&report(1, "Ada"), true);
+        let whisper = |name: &str| Some(Channel::Whisper(name.to_owned()));
+        act(&mut chat, Message::Tab(whisper("Ada")));
+        chat.draft.set("Secret for Ada");
+        chat.observe(&report(2, "Bo"), true);
+        chat.observe(&report(3, "Cy"), true);
+        chat.observe(&report(4, "Di"), true);
+        assert_eq!(chat.target(), whisper("Ada").unwrap());
+        assert_eq!(chat.draft.text(), "Secret for Ada");
+        assert!(
+            chat.tabs
+                .choices(false)
+                .contains(&whisper("Ada")),
+            "the open whisper tab stays even after three newer partners"
+        );
+        act(&mut chat, Message::Tab(None));
+        target(&mut chat, Menu::Send, Channel::Whisper("Ada".into()));
+        chat.draft.set("Still for Ada");
+        chat.observe(&report(5, "Ed"), true);
+        chat.observe(&report(6, "Fi"), true);
+        chat.observe(&report(7, "Gu"), true);
+        chat.observe(&report(8, "Hu"), true);
+        chat.observe(&report(9, "Io"), true);
+        chat.observe(&report(10, "Jo"), true);
+        assert_eq!(chat.target(), whisper("Ada").unwrap());
+        assert_eq!(chat.draft.text(), "Still for Ada");
+        assert!(
+            chat.tabs.choices(true).contains(&whisper("Ada")),
+            "All still offers the person it currently sends to"
+        );
+    }
+
+    #[test]
+    fn battle_net_whisper_keeps_its_own_key_apart_from_a_character_of_the_same_name() {
+        let mut chat = State::default();
+        chat.observe(
+            &serde_json::json!({"s":1,"lines":[
+                {"i":1,"ch":"whisper","who":"Beacon","bn":true,"bk":"12.34"}
+            ]}),
+            true,
+        );
+        let whisper = |name: &str| Some(Channel::Whisper(name.to_owned()));
+        assert!(
+            chat.tabs.choices(false).contains(&whisper("bn:12.34")),
+            "a Battle.net whisper opens a tab for that friend"
+        );
+        act(&mut chat, Message::Tab(whisper("bn:12.34")));
+        assert_eq!(chat.target(), whisper("bn:12.34").unwrap());
+    }
+
+    #[test]
     fn picker_and_draft_keep_the_exact_target_when_recent_partners_reorder() {
         use crate::input_controls::PadPress;
         use crate::platform::PadButton;

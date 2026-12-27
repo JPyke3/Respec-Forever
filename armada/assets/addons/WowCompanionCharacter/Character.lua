@@ -1875,7 +1875,9 @@ WC.character = { version = CV, barsOnly = BARS_ONLY, emit = emit, collect = COLL
         if not petApi() then return false end
         local st = { x = {} }
         local okS, g = CALL(C_PetJournal.GetSummonedPetGUID)
-        st.a = okS and type(P(g)) == "string" and g or nil
+        -- co4 (upstream d1713c3cc): through a local. With no pet out P(g) gives no value, and Lua 5.1's type() throws on that.
+        local cur = P(g)
+        st.a = okS and type(cur) == "string" and cur or nil
         local okU, ul = CALL(C_PetJournal.IsJournalUnlocked)
         st.ul = okU and P(ul) == true or nil
         local list = K.cache.p

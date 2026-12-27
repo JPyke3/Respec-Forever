@@ -22,6 +22,10 @@ C_ChatInfo = {
         posts[#posts + 1] = { body, channel, target }
     end,
 }
+local chat_filters = 0
+ChatFrame_AddMessageEventFilter = function()
+    chat_filters = chat_filters + 1
+end
 
 dofile("armada/assets/addons/WowCompanion/Safety.lua")
 local wc = WowCompanion
@@ -215,4 +219,15 @@ assert(WowCompanion.notFound.bounce("No player named Scout is currently playing.
 assert(not WowCompanion.notFound.bounce("No player named Scout is currently playing."))
 sent("Scout")
 assert(not WowCompanion.notFound.bounce("No player named Other is currently playing."))
+
+-- chat47 (issues 739 / 734): without QuestTrail the "No player named" filter must not
+-- sit in the game's chat frame, where a battleground secret line would throw.
+assert(chat_filters == 0, "the chat filter stays out while QuestTrail is not loaded")
+IsAddOnLoaded = function(name) return name == "QuestTrail" end
+WowCompanion.notFound.join()
+assert(chat_filters == 1, "QuestTrail loaded: the filter joins the game's chat frame")
+assert(WowCompanion.notFound.hide("No player named Scout is currently playing.") == true)
+
+-- chat49 (issue 754): Reply to a Battle.net whisper stays a Battle.net whisper.
+assert(type(WowCompanion.bnTell) == "table" and type(WowCompanion.bnTell.send) == "function")
 print("Chat add-on guarded and legacy synthetic sends passed")

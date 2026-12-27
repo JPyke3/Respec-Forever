@@ -293,11 +293,22 @@ end
 
 -- Only the player's own bags. 5..10 is the bank range on this Classic-numbered build.
 local BAGS_LAST = 4
+WC.carriedBags = { LAST = 4 }
+function WC.carriedBags.list()
+    local out = { 0, 1, 2, 3, 4 }
+    local rb = TN(function() return Enum.BagIndex.ReagentBag end)
+    if rb and rb > WC.carriedBags.LAST then out[#out + 1] = rb end
+    return out
+end
+function WC.carriedBags.has(bag)
+    for _, b in ipairs(WC.carriedBags.list()) do if b == bag then return true end end
+    return false
+end
 local requested = {}
 
 local function sellList()
     local out, junk, junkValue = {}, 0, 0
-    for bag = 0, BAGS_LAST do
+    for _, bag in ipairs(WC.carriedBags.list()) do
         for slot = 1, TN(function() return C_Container.GetContainerNumSlots(bag) end) or 0 do
             local ok, info = CALL(function() return C_Container.GetContainerItemInfo(bag, slot) end)
             if ok and type(info) == "table" then
@@ -687,7 +698,8 @@ end
 -- the bags, for an attachment (the game's own rule: a soulbound item cannot be mailed)
 function MAIL.bags()
     local out = {}
-    for bag = 0, 4 do
+    -- i201 (issue 733): the reagent bag too, after bag 4 (WC.carriedBags.list: the Bags room's order); ACT.mailattach takes any bag
+    for _, bag in ipairs(WC.carriedBags.list()) do
         for sl = 1, TN(function() return C_Container.GetContainerNumSlots(bag) end) or 0 do
             local ok, info = CALL(function() return C_Container.GetContainerItemInfo(bag, sl) end)
             if ok and type(info) == "table" then
@@ -2903,7 +2915,8 @@ function N.build(doc)
         navAdd(tabs, "mailtab inbox"); navAdd(tabs, "mailtab send")
         if sd.bags then
             sig = "ms|pick"
-            local zp = navZone("mpick", 6)
+            -- i201 (issue 733): 8 a row, as the app draws the chooser
+            local zp = navZone("mpick", 8)
             for _, b in ipairs(sd.bags) do navAdd(zp, "mailattach " .. b.bag .. " " .. b.s .. " " .. b.id, not b.bound and not b.locked) end
             N.zones = { zp }
             first = navFirst(zp) or "none"
@@ -3107,6 +3120,8 @@ function N.build(doc)
                 end
             end
         end
+        -- issue 756: Repair all / Sell junk done and gone: never onto the other one (a second A would run it), but onto the open tab
+        if m and N.curAt and N.curAt.sig == sig and N.curAt.zone == "tabs" then kept = "tab " .. N.tab end
         N.cur = kept or first
         zi, ii = navFind(N.cur)
     end
@@ -7327,7 +7342,7 @@ end
 function ACT.sell(a, b, c)
     local bag, slot, id = tonumber(a), tonumber(b), tonumber(c)
     if not (bag and slot and id) then return false, "no item" end
-    if bag < 0 or bag > BAGS_LAST then return false, "not a carried bag" end
+    if not WC.carriedBags.has(bag) then return false, "not a carried bag" end       -- i201: the reagent bag sells too
     local ok, why = merchantGuard()
     if not ok then return false, why end
     if frameShown("merchant") == false then return false, "no vendor open" end
@@ -8565,13 +8580,24 @@ function N.release(why, who)
     -- the game's window comes back first: it must never stay invisible with nobody driving it
     N.unhide()
     pcall(function() padGrab:Hide() end)
-    if inCombat() then return end
     pcall(function() padGrab:EnableGamePadButton(false) end)
     pcall(function() padGrab:EnableGamePadStick(false) end)
     N.stickOn = false
+    if N.relPend then return end
     if not N.holding then return end
-    -- Not in combat: bindings cannot be changed there. Outside v8, combat never finds us holding, because
-    -- PLAYER_REGEN_DISABLED lets go first.
+    -- i202 (issue 734): a hold can still be let go inside the lockdown. ClearOverrideBindings is blocked there, so the
+    -- release waits for PLAYER_REGEN_ENABLED (or the first out-of-combat take / hold / document).
+    if inCombat() then
+        local t = TN(function() return GetTime() end) or 0
+        if not why then why = (N.backAt and t - N.backAt <= B_WINDOW) and "B" or "closed" end
+        N.backAt = nil
+        N.relN = N.relN + 1
+        N.rel = { n = N.relN, by = why, who = who or "npc" }
+        N.relPendN = (N.relPendN or 0) + 1
+        N.relPend = { n = N.relPendN, at = t, by = why, who = who or "npc" }
+        N.holding = false
+        return
+    end
     N.npcExtra = {}
     if pcall(function() ClearOverrideBindings(padOwner) end) then
         N.holding = false
@@ -8581,6 +8607,24 @@ function N.release(why, who)
         N.relN = N.relN + 1
         N.rel = { n = N.relN, by = why, who = who or "npc" }
     end
+end
+function N.relDone(src)
+    local p = N.relPend
+    if not p or inCombat() then return false end
+    N.relPend = nil
+    N.npcExtra = {}
+    pcall(function() ClearOverrideBindings(padOwner) end)
+    N.relDoneN = (N.relDoneN or 0) + 1
+    if N.holding then
+        for _, k in ipairs(PAD_KEYS) do padBind(k) end
+        for _, k in ipairs(extraKeys()) do padBind(k) end
+    elseif G.holder then
+        N.hold()
+        for _, k in ipairs(extraKeys()) do padBind(k) end
+        guestHide()
+    end
+    emitSoon()
+    return true
 end
 
 -- CONTRACT VERSION 2: what a guest may leave to the GAME. Lesson of 2026-09-28 22:57: a guest that
@@ -8903,6 +8947,7 @@ function N.fightLoot(doc)
     return type(doc) == "table" and doc.loot ~= nil and inCombat()
 end
 function N.sync(open, doc)
+    N.relDone("sync")
     N.stale = false
     -- f-inbox-send, THE USER'S PICK (1.0.8, "Confirm on the top"): money or items to someone not a friend or guildmate stop at the
     -- game's own secure dialog on the top screen, which no add-on may answer. Meanwhile the controller (and the game's own mail
@@ -9389,8 +9434,12 @@ function N.move(dir)
     -- a grid, row-major: the vendor's
     local c = z.cols
     local col = (ii - 1) % c
-    if dir == "left" and col > 0 and z.items[ii - 1].ok then N.cur = z.items[ii - 1].id
-    elseif dir == "right" and col < c - 1 and z.items[ii + 1] and z.items[ii + 1].ok then N.cur = z.items[ii + 1].id
+    if (dir == "left" and col > 0) or (dir == "right" and col < c - 1) then
+        -- i209 (issue 763: "grayed items block the cursor"): over the greyed cells to the next one of this row, as Up / Down do
+        local d = (dir == "left") and -1 or 1
+        local j, last = ii + d, ii + ((dir == "left") and -col or (c - 1 - col))
+        while z.items[j] and not z.items[j].ok and j ~= last do j = j + d end
+        if z.items[j] and z.items[j].ok then N.cur = z.items[j].id end
     elseif dir == "up" or dir == "down" then
         local j = ii + (dir == "up" and -c or c)
         while z.items[j] and not z.items[j].ok do j = j + (dir == "up" and -c or c) end
@@ -10258,6 +10307,7 @@ do
             N.fc = nil
             N.pend = nil
             N.npcLeft = nil
+            N.relDone("regen")
             if F.leave then pcall(function() F.leave:SetAttribute("type", nil) end) end
             N.routerMode(nil)
             if N.fight then

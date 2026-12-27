@@ -307,7 +307,24 @@ impl State {
             && self.selected.as_ref() == Some(sel)
             && self.visible(doc, sel)
             && sel.actions(doc).contains(&Action::Whisper))
-        .then(|| sel.id.character().map(str::to_owned))
+        .then(|| {
+            if let Some(row) = sel.row(&doc[sel.tab.part()])
+                && let Some(key) = row.data["bk"].as_str()
+                && crate::world::chat::partner(&format!("bn:{key}")).is_some()
+            {
+                return Some(format!("bn:{key}"));
+            }
+            // c0684eef0: chat cannot take "First Last-Realm"; Whisper uses the group's spelling.
+            if let Some(name) = sel.id.character()
+                && crate::world::chat::partner(name).is_none()
+                && let Some(row) = sel.row(&doc[sel.tab.part()])
+                && let Some(group) = row.data["gn"].as_str()
+                && crate::world::chat::partner(group).is_some()
+            {
+                return Some(group.to_owned());
+            }
+            sel.id.character().map(str::to_owned)
+        })
         .flatten()
     }
 
@@ -991,5 +1008,23 @@ mod tests {
         assert_eq!(state.tab, Tab::Friends);
         let _ = state.update(Event::Tab(Tab::Allies), &doc, None);
         assert_eq!(state.tab, Tab::Friends);
+    }
+
+    #[test]
+    fn whisper_uses_the_group_spelling_when_chat_cannot_take_the_list_name() {
+        let doc = json!({
+            "me":{"codes":{"vallies":25},"sys":{"recentAllies":true}},
+            "allies":{"on":true,"ready":true,"list":[{
+                "n":"First Last-Realm","gn":"First Last","on":true
+            }]}
+        });
+        let mut state = State::default();
+        let _ = state.update(Event::Tab(Tab::Allies), &doc, None);
+        let ally = Selection {
+            tab: Tab::Allies,
+            id: Id::Player("First Last-Realm".into()),
+        };
+        let _ = state.update(Event::Select(ally.clone()), &doc, None);
+        assert_eq!(state.whisper(&doc, &ally).as_deref(), Some("First Last"));
     }
 }

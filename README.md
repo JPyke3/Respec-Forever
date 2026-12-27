@@ -26,7 +26,7 @@
 
 ## Playing with Respec
 
-On the **Thor**, play on the top screen while you check the map, track quests, manage bags, and chat on the touchscreen below. On the **Odin**, the same tools open over the game in Steam Gaming Mode.
+On the **Thor**, play on the top screen while you check the map, track quests, manage bags, and chat on the touchscreen below. An open whisper stays on that person even after newer people write. On the **Odin**, the same tools open over the game in Steam Gaming Mode.
 
 Press **Start** out of combat to open the radial menu. Point the stick at a tool and release to select it. On Thor, [controller focus](docs/guide.md#controller-focus-on-thor) also lets you open the menu during combat.
 

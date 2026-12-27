@@ -67,6 +67,13 @@ fn channel_name(line: &Value) -> &str {
     base(line["chan"].as_str().unwrap_or_default())
 }
 
+fn whisper_partner(line: &Value) -> Option<String> {
+    if let Some(key) = line["bk"].as_str() {
+        return partner(&format!("bn:{key}"));
+    }
+    line["who"].as_str().and_then(partner)
+}
+
 fn same_person(a: &str, b: &str) -> bool {
     let (a_name, a_realm) = a
         .split_once('-')
@@ -90,6 +97,9 @@ impl Channel {
             Self::Raid => k == "raid",
             Self::Guild => matches!(k, "guild" | "officer"),
             Self::Named(name) => k == "channel" && channel_name(line).eq_ignore_ascii_case(name),
+            Self::Whisper(name) if name.starts_with("bn:") => {
+                k == "whisper" && whisper_partner(line).as_deref() == Some(name.as_str())
+            }
             Self::Whisper(name) => {
                 k == "whisper"
                     && line["who"]
@@ -102,6 +112,7 @@ impl Channel {
 
     pub(super) fn caption(&self) -> String {
         match self {
+            Self::Whisper(name) if name.starts_with("bn:") => "→ Battle.net".into(),
             Self::Whisper(name) => format!("→ {name}"),
             Self::Named(name) => name.clone(),
             _ => tr(self.label()).to_owned(),
@@ -146,23 +157,25 @@ impl Tabs {
                 .take(if for_send { 6 } else { 3 })
                 .map(|name| Some(Channel::Whisper(name.clone()))),
         );
-        if !for_send {
-            let selected = self.selected();
-            if matches!(&selected, Some(Channel::Whisper(_))) && !choices.contains(&selected) {
-                choices.push(selected);
-            }
+        // The open whisper tab, and the person All currently sends to, stay even
+        // after newer partners push them out of the newest three / six.
+        let keep = if for_send {
+            matches!(&self.all, Channel::Whisper(_)).then(|| Some(self.all.clone()))
+        } else {
+            Some(self.selected())
+        };
+        if let Some(tab) = keep
+            && matches!(&tab, Some(Channel::Whisper(_)))
+            && !choices.contains(&tab)
+        {
+            choices.push(tab);
         }
         choices
     }
 
     pub fn selected(&self) -> Tab {
         match self.prefs.tab.as_ref()? {
-            Channel::Whisper(name) => self
-                .partners
-                .iter()
-                .take(3)
-                .any(|who| same_person(name, who))
-                .then(|| Channel::Whisper(name.clone())),
+            Channel::Whisper(name) => Some(Channel::Whisper(name.clone())),
             Channel::Named(name) => self
                 .can
                 .joined(name)
@@ -243,12 +256,16 @@ impl Tabs {
             .collect::<Vec<_>>();
         for line in &fresh {
             self.last = self.last.max(line["i"].as_u64().unwrap());
-            if !matches!(line["ch"].as_str(), Some("whisper" | "whisper_inform"))
-                || line["bn"] == true
-            {
+            if !matches!(
+                line["ch"].as_str(),
+                Some("whisper" | "whisper_inform" | "bn_whisper" | "bn_whisper_inform")
+            ) {
                 continue;
             }
-            let Some(mut who) = line["who"].as_str().and_then(partner) else {
+            if line["bn"] == true && line["bk"].as_str().is_none() {
+                continue;
+            }
+            let Some(mut who) = whisper_partner(line) else {
                 continue;
             };
             if let Some(i) = self.partners.iter().position(|n| same_person(n, &who)) {
